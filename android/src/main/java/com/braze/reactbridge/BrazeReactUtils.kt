@@ -16,7 +16,6 @@ import com.facebook.react.bridge.WritableMap
  * This mirrors the functionality of BrazeReactUtils on iOS.
  */
 object BrazeReactUtils {
-    private const val PUSH_OPENED_PAYLOAD_TYPE = "push_opened"
     private var initialPushPayload: WritableMap? = null
 
     /**
@@ -56,7 +55,7 @@ object BrazeReactUtils {
             extras != null && intent.isBrazePushMessage() -> {
                 initialPushPayload = PushPayloadMapper.createPushNotificationMap(
                     payload = payload,
-                    payloadType = PUSH_OPENED_PAYLOAD_TYPE,
+                    payloadType = PushPayloadMapper.PUSH_OPENED_PAYLOAD_TYPE,
                     deepLinkOverride = intent.data?.toString(),
                     rawExtras = extras
                 )
@@ -68,7 +67,7 @@ object BrazeReactUtils {
             isBrazeRouted && deepLink != null -> {
                 initialPushPayload = PushPayloadMapper.createPushNotificationMap(
                     payload = payload,
-                    payloadType = PUSH_OPENED_PAYLOAD_TYPE,
+                    payloadType = PushPayloadMapper.PUSH_OPENED_PAYLOAD_TYPE,
                     deepLinkOverride = deepLink,
                     rawExtras = extras ?: Bundle()
                 )

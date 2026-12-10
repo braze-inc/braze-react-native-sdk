@@ -113,20 +113,4 @@ object BrazeBannerManagerImpl {
         view.alpha = 1.0f
         view.bannerView.placementId = placementId
     }
-
-    fun getExportedCustomBubblingEventTypeConstants(): Map<String?, Any?>? =
-        mapOf(
-            EVENT_HEIGHT_CHANGED to mapOf(
-                "phasedRegistrationNames" to mapOf(
-                    "bubbled" to EVENT_HEIGHT_CHANGED,
-                    "captured" to EVENT_HEIGHT_CHANGED
-                )
-            ),
-            EVENT_ON_DISMISS to mapOf(
-                "phasedRegistrationNames" to mapOf(
-                    "bubbled" to EVENT_ON_DISMISS,
-                    "captured" to EVENT_ON_DISMISS
-                )
-            )
-        )
 }

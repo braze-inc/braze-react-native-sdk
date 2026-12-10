@@ -2,6 +2,7 @@ package com.braze.reactbridge
 
 import android.os.Bundle
 import com.braze.Constants
+import com.braze.enums.BrazePushEventType
 import com.braze.models.push.BrazeNotificationPayload
 import com.braze.reactbridge.util.getBundleValueAsBoolean
 import com.braze.reactbridge.util.getMutableMap
@@ -11,6 +12,15 @@ import com.facebook.react.bridge.WritableMap
  * Utility functions for converting push notification data to React Native format.
  */
 object PushPayloadMapper {
+    internal const val PUSH_OPENED_PAYLOAD_TYPE = "push_opened"
+    internal const val PUSH_RECEIVED_PAYLOAD_TYPE = "push_received"
+
+    internal fun getPushEventType(eventType: BrazePushEventType): String? =
+        when (eventType) {
+            BrazePushEventType.NOTIFICATION_RECEIVED -> PUSH_RECEIVED_PAYLOAD_TYPE
+            BrazePushEventType.NOTIFICATION_OPENED -> PUSH_OPENED_PAYLOAD_TYPE
+            else -> null
+        }
 
     /**
      * Converts a BrazeNotificationPayload to a WritableNativeMap for passing to React Native.

@@ -1,6 +1,4 @@
 import {
-  DeviceEventEmitter,
-  NativeEventEmitter,
   Platform
 } from 'react-native';
 
@@ -43,10 +41,20 @@ export class Braze {
   static MessageType = MessageType;
 
   static bridge = require('./specs/NativeBrazeReactModule').default;
-  static eventEmitter = Platform.select({
-    ios: new NativeEventEmitter(this.bridge),
-    android: DeviceEventEmitter
-  });
+  static _eventSubscriptionHandlers = {
+    [Events.CONTENT_CARDS_UPDATED]: subscriber =>
+      Braze.bridge.onContentCardsUpdated(subscriber),
+    [Events.BANNER_CARDS_UPDATED]: subscriber =>
+      Braze.bridge.onBannerCardsUpdated(subscriber),
+    [Events.SDK_AUTHENTICATION_ERROR]: subscriber =>
+      Braze.bridge.onSdkAuthenticationError(subscriber),
+    [Events.IN_APP_MESSAGE_RECEIVED]: subscriber =>
+      Braze.bridge.onInAppMessageReceived(subscriber),
+    [Events.PUSH_NOTIFICATION_EVENT]: subscriber =>
+      Braze.bridge.onPushNotificationEvent(subscriber),
+    [Events.FEATURE_FLAGS_UPDATED]: subscriber =>
+      Braze.bridge.onFeatureFlagsUpdated(subscriber)
+  };
 
   /**
    * Initializes the Braze SDK with the provided API key and endpoint.
@@ -828,18 +836,20 @@ export class Braze {
    *
    * @param {boolean} useBrazeUI - Whether to use the default Braze UI for in-app messages.
    * @param {function(event)} subscriber - The method to call when an in-app message is received.
-   * @returns {EmitterSubscription | undefined}
+   * @returns {{ remove: function } | undefined}
    */
   static subscribeToInAppMessage(useBrazeUI, subscriber) {
     let withBrazeUI = false;
     if (useBrazeUI != null) {
       withBrazeUI = useBrazeUI;
     }
-    this.bridge.subscribeToInAppMessage(withBrazeUI, subscriber);
-
     if (typeof subscriber === "function") {
-      return this.eventEmitter.addListener(Events.IN_APP_MESSAGE_RECEIVED, subscriber);
+      this.bridge.subscribeToInAppMessage(withBrazeUI, subscriber);
+      const subscription = this.addListener(Events.IN_APP_MESSAGE_RECEIVED, subscriber);
+      return subscription;
     }
+
+    this.bridge.subscribeToInAppMessage(withBrazeUI, subscriber);
   }
 
   /**
@@ -1097,13 +1107,36 @@ export class Braze {
    * subscription.
    * @param {Events} event
    * @param {function} subscriber
-   * @returns {EmitterSubscription}
+   * @returns {{ remove: function }}
    */
   static addListener(event, subscriber) {
-    if (Platform.OS === 'android') {
-      this.bridge.addListener(event);
+    const subscribeToEvent = this._eventSubscriptionHandlers[event];
+    if (subscribeToEvent == null) {
+      console.warn(`Unsupported Braze event: ${event}`);
+      return { remove: () => {} };
     }
-    return this.eventEmitter.addListener(event, subscriber);
+
+    // Codegen event emitters do not notify native code when their first listener is added.
+    // Attach the JS callback first, then activate native delivery so cached/buffered events
+    // cannot fire into an empty emitter.
+    const subscription = subscribeToEvent(subscriber);
+    this.bridge.startObserving(event);
+
+    let removed = false;
+    return {
+      remove: () => {
+        if (removed) {
+          return;
+        }
+        removed = true;
+
+        try {
+          this.bridge.stopObserving(event);
+        } finally {
+          subscription.remove();
+        }
+      }
+    };
   }
 
   // Helper Functions

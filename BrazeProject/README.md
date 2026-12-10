@@ -12,10 +12,9 @@ From this directory (`public/BrazeProject`):
 
 ```bash
 yarn install     # node deps (do NOT use npm here)
-bundle install   # Ruby gems for CocoaPods (iOS only)
 
-# iOS only — install pods (from ios/). RCT_NEW_ARCH_ENABLED=0 to test the old architecture.
-cd ios && pod install && cd ..
+# iOS only: set up Swift Package Manager (from ios/). The sample installs no pods.
+cd ios && npx react-native spm --yes && cd ..
 
 yarn ios         # build + run on iOS
 # or

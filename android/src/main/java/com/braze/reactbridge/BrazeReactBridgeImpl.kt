@@ -9,16 +9,11 @@ import com.braze.Braze
 import com.braze.BrazeUser
 import com.braze.configuration.BrazeConfig
 import com.braze.configuration.BrazeConfigurationProvider
-import com.braze.enums.BrazePushEventType
-import com.braze.events.BrazePushEvent
-import com.braze.events.BrazeSdkAuthenticationErrorEvent
 import com.braze.enums.Gender
 import com.braze.enums.Month.Companion.getMonth
 import com.braze.enums.NotificationSubscriptionType
 import com.braze.events.ContentCardsUpdatedEvent
-import com.braze.events.FeatureFlagsUpdatedEvent
 import com.braze.events.IFireOnceEventSubscriber
-import com.braze.events.IEventSubscriber
 import com.braze.models.cards.Card
 import com.braze.models.inappmessage.IInAppMessage
 import com.braze.models.inappmessage.InAppMessageImmersiveBase
@@ -32,8 +27,6 @@ import com.braze.support.BrazeLogger.brazelog
 import com.braze.support.requestPushPermissionPrompt
 import com.braze.ui.activities.ContentCardsActivity
 import com.braze.ui.inappmessage.BrazeInAppMessageManager
-import com.braze.ui.inappmessage.InAppMessageOperation
-import com.braze.ui.inappmessage.listeners.DefaultInAppMessageManagerListener
 import com.facebook.react.bridge.Callback
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReadableArray
@@ -43,44 +36,43 @@ import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
 import com.braze.reactbridge.util.getMutableArray
 import com.braze.reactbridge.util.getMutableMap
-import com.facebook.react.modules.core.DeviceEventManagerModule.RCTDeviceEventEmitter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
 import java.util.*
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 import com.braze.ui.BrazeDeeplinkHandler
 import com.braze.enums.inappmessage.ClickAction
 import com.braze.support.toBundle
 import com.braze.enums.Channel
-import com.braze.events.BannersUpdatedEvent
 import com.braze.events.IValueCallback
 import com.facebook.react.bridge.ReadableType
 
 @Suppress("TooManyFunctions", "LargeClass")
-class BrazeReactBridgeImpl(
+class BrazeReactBridgeImpl internal constructor(
     val reactApplicationContext: ReactApplicationContext,
-    val currentActivity: Activity?
+    private val eventEmitter: BrazeEventEmitter?,
+    @property:VisibleForTesting internal var brazeTestingMock: Braze? = null,
 ) {
-    private val contentCards = mutableListOf<Card>()
-    private val contentCardsLock = ReentrantLock()
-    private var contentCardsUpdatedAt: Long = 0
-    private var inAppMessageDisplayOperation: InAppMessageOperation = InAppMessageOperation.DISPLAY_NOW
-    private lateinit var contentCardsUpdatedSubscriber: IEventSubscriber<ContentCardsUpdatedEvent>
-    private lateinit var bannersUpdatedSubscriber: IEventSubscriber<BannersUpdatedEvent>
-    private lateinit var sdkAuthErrorSubscriber: IEventSubscriber<BrazeSdkAuthenticationErrorEvent>
-    private lateinit var pushNotificationEventSubscriber: IEventSubscriber<BrazePushEvent>
-    private lateinit var featureFlagsUpdatedSubscriber: IEventSubscriber<FeatureFlagsUpdatedEvent>
+    constructor(
+        reactApplicationContext: ReactApplicationContext,
+        eventEmitter: BrazeEventEmitter?,
+    ) : this(reactApplicationContext, eventEmitter, null)
 
-    init {
-        subscribeToEvents()
-    }
+    private val currentActivity: Activity?
+        get() = reactApplicationContext.currentActivity
 
-    @VisibleForTesting
-    internal var brazeTestingMock: Braze? = null
     val braze: Braze
         get() = brazeTestingMock ?: Braze.getInstance(reactApplicationContext)
+
+    @VisibleForTesting
+    internal val eventSubscriptionHandler = EventSubscriptionHandler(
+        brazeProvider = ::brazeUnlessDelayedInitialization,
+        canEmitEvents = { reactApplicationContext.hasActiveReactInstance() },
+        eventEmitter = eventEmitter,
+    )
+
+    private fun brazeUnlessDelayedInitialization(): Braze? =
+        if (brazeTestingMock == null && Braze.isDelayedInitializationEnabled) null else braze
 
     fun initialize(apiKey: String, endpoint: String) {
         brazelog(V) { "Initializing the Braze React Native SDK with API key: $apiKey and endpoint: $endpoint" }
@@ -90,15 +82,15 @@ class BrazeReactBridgeImpl(
         // it on every launch would leave the app without geofences until the next geofence request.
         if (isRunningWith(apiKey, endpoint)) {
             brazelog(I) { "Braze is already running with this API key and endpoint. Skipping re-initialization." }
-            // The Braze instance may have been replaced since the listeners were attached (for example by
-            // `disableSDK()` followed by `enableSDK()`), so make sure they are attached to the current instance.
-            // Re-subscribing replaces the previous subscribers, so this is a no-op when nothing changed.
-            subscribeToEvents()
+            eventSubscriptionHandler.attachToBraze(braze)
             return
         }
 
         // Capture before configure/disableSdk — configure must not erase this decision.
         val hadDelayedInitialization = Braze.isDelayedInitializationEnabled
+
+        // Cancel existing native subscriptions before tearing down the running instance.
+        eventSubscriptionHandler.detachFromBraze()
 
         // First disable the SDK.
         // This allows us to re-configure the SDK.
@@ -119,6 +111,11 @@ class BrazeReactBridgeImpl(
 
         // Re-enable the SDK.
         Braze.enableSdk(reactApplicationContext)
+        val brazeInstance = Braze.getInstance(reactApplicationContext)
+
+        // Attach event subscriptions before opening the session so session-triggered IAMs and
+        // updates are observed immediately.
+        eventSubscriptionHandler.attachToBraze(braze)
 
         // Runtime init (Expo plugin 5.x): onActivityStarted may have run while delayed init was on,
         // so openSession was skipped. Replay session + IAM registration for the current activity.
@@ -128,12 +125,10 @@ class BrazeReactBridgeImpl(
                     "Opening session and registering in-app messages for current activity " +
                         "after runtime initialization: ${activity.javaClass}"
                 }
-                Braze.getInstance(reactApplicationContext).openSession(activity)
+                brazeInstance.openSession(activity)
                 BrazeInAppMessageManager.getInstance().registerInAppMessageManager(activity)
             }
         }
-
-        subscribeToEvents()
     }
 
     /**
@@ -150,25 +145,11 @@ class BrazeReactBridgeImpl(
             configurationProvider.customEndpoint == endpoint
     }
 
-    /**
-     * Subscribes to Braze Content Cards, Banners, SDK Authentication Errors, Feature Flags,
-     * and (if previously active) Push Notification and In-App Message events.
-     *
-     * Push and IAM subscriptions are established lazily via `addListener`, so they are only
-     * re-subscribed here when they were already active before a call to `initialize`.
-     */
-    private fun subscribeToEvents() {
-        subscribeToContentCardsUpdatedEvent()
-        subscribeToBannersUpdatedEvent()
-        subscribeToSdkAuthenticationErrorEvents()
-        subscribeToFeatureFlagsUpdatedEvent()
-        if (this::pushNotificationEventSubscriber.isInitialized) {
-            subscribeToPushNotificationEvents()
-        }
-        if (inAppMessageDisplayOperation != InAppMessageOperation.DISPLAY_NOW) {
-            setDefaultInAppMessageListener()
-        }
-    }
+    fun startObserving(eventType: String) = eventSubscriptionHandler.startObserving(eventType)
+
+    fun stopObserving(eventType: String) = eventSubscriptionHandler.stopObserving(eventType)
+
+    fun invalidate() = eventSubscriptionHandler.invalidate()
 
     fun requestImmediateDataFlush() = braze.requestImmediateDataFlush()
 
@@ -443,7 +424,6 @@ class BrazeReactBridgeImpl(
     fun getContentCards(promise: Promise) {
         braze.subscribeToContentCardsUpdates(
             IFireOnceEventSubscriber { message ->
-                updateContentCardsIfNeeded(message)
                 if (reactApplicationContext.hasActiveReactInstance()) {
                     promise.resolve(mapContentCards(message.allCards))
                 } else {
@@ -458,9 +438,7 @@ class BrazeReactBridgeImpl(
     }
 
     fun getCachedContentCards(promise: Promise) {
-        contentCardsLock.withLock {
-            promise.resolve(mapContentCards(contentCards))
-        }
+        promise.resolve(mapContentCards(braze.getCachedContentCards().orEmpty()))
     }
 
     fun setSdkAuthenticationSignature(token: String) {
@@ -472,129 +450,6 @@ class BrazeReactBridgeImpl(
         val activity = currentActivity ?: return
         activity.runOnUiThread {
             activity.requestPushPermissionPrompt()
-        }
-    }
-
-    private fun subscribeToContentCardsUpdatedEvent() {
-        if (this::contentCardsUpdatedSubscriber.isInitialized) {
-            braze.removeSingleSubscription(
-                contentCardsUpdatedSubscriber,
-                ContentCardsUpdatedEvent::class.java
-            )
-        }
-        contentCardsUpdatedSubscriber = IEventSubscriber { event ->
-            val eventData = getMutableMap()
-            eventData.putArray("cards", mapContentCards(event.allCards))
-            if (reactApplicationContext.hasActiveReactInstance()) {
-                reactApplicationContext
-                    .getJSModule(RCTDeviceEventEmitter::class.java)
-                    .emit(CONTENT_CARDS_UPDATED_EVENT_NAME, eventData)
-            }
-            updateContentCardsIfNeeded(event)
-        }
-
-        braze.subscribeToContentCardsUpdates(contentCardsUpdatedSubscriber)
-    }
-
-    private fun subscribeToBannersUpdatedEvent() {
-        if (this::bannersUpdatedSubscriber.isInitialized) {
-            braze.removeSingleSubscription(
-                bannersUpdatedSubscriber,
-                BannersUpdatedEvent::class.java
-            )
-        }
-        bannersUpdatedSubscriber = IEventSubscriber { event ->
-            val eventData = getMutableMap()
-            eventData.putArray("banners", mapBanners(event.banners))
-            if (reactApplicationContext.hasActiveReactInstance()) {
-                reactApplicationContext
-                    .getJSModule(RCTDeviceEventEmitter::class.java)
-                    .emit(BANNER_CARDS_UPDATED_EVENT_NAME, eventData)
-            }
-        }
-
-        braze.subscribeToBannersUpdates(bannersUpdatedSubscriber)
-    }
-
-    private fun subscribeToFeatureFlagsUpdatedEvent() {
-        if (this::featureFlagsUpdatedSubscriber.isInitialized) {
-            braze.removeSingleSubscription(
-                featureFlagsUpdatedSubscriber,
-                FeatureFlagsUpdatedEvent::class.java
-            )
-        }
-        featureFlagsUpdatedSubscriber = IEventSubscriber { event ->
-            val data = getMutableArray()
-            event.featureFlags.forEach {
-                data.pushMap(convertFeatureFlag(it))
-            }
-
-            if (reactApplicationContext.hasActiveReactInstance()) {
-                reactApplicationContext
-                    .getJSModule(RCTDeviceEventEmitter::class.java)
-                    .emit(FEATURE_FLAGS_UPDATED_EVENT_NAME, data)
-            }
-        }
-
-        braze.subscribeToFeatureFlagsUpdates(featureFlagsUpdatedSubscriber)
-    }
-
-    private fun subscribeToSdkAuthenticationErrorEvents() {
-        if (this::sdkAuthErrorSubscriber.isInitialized) {
-            braze.removeSingleSubscription(
-                sdkAuthErrorSubscriber,
-                BrazeSdkAuthenticationErrorEvent::class.java
-            )
-        }
-        sdkAuthErrorSubscriber = IEventSubscriber { errorEvent ->
-            if (!reactApplicationContext.hasActiveReactInstance()) {
-                return@IEventSubscriber
-            }
-            val data = getMutableMap()
-            data.putInt("error_code", errorEvent.errorCode)
-            data.putString("user_id", errorEvent.userId)
-            data.putString("original_signature", errorEvent.signature)
-            data.putString("error_reason", errorEvent.errorReason)
-            reactApplicationContext
-                .getJSModule(RCTDeviceEventEmitter::class.java)
-                .emit(SDK_AUTH_ERROR_EVENT_NAME, data)
-        }
-        braze.subscribeToSdkAuthenticationFailures(sdkAuthErrorSubscriber)
-    }
-
-    private fun subscribeToPushNotificationEvents() {
-        brazelog(V) { "subscribeToPushNotificationEvents called" }
-        if (!reactApplicationContext.hasActiveReactInstance()) {
-            brazelog { "Cannot call subscribeToPushNotificationEvents without an active react instance" }
-            return
-        }
-        if (this::pushNotificationEventSubscriber.isInitialized) {
-            braze.removeSingleSubscription(
-                pushNotificationEventSubscriber,
-                BrazePushEvent::class.java
-            )
-        }
-
-        pushNotificationEventSubscriber = IEventSubscriber { event ->
-            val payloadType = getPushEventType(event.eventType) ?: return@IEventSubscriber
-            val data = PushPayloadMapper.createPushNotificationMap(
-                payload = event.notificationPayload,
-                payloadType = payloadType
-            )
-
-            brazelog { "Sending push notification event with data $data" }
-            reactApplicationContext.getJSModule(RCTDeviceEventEmitter::class.java)
-                .emit(PUSH_NOTIFICATION_EVENT_NAME, data)
-        }
-        braze.subscribeToPushNotificationEvents(pushNotificationEventSubscriber)
-    }
-
-    @VisibleForTesting
-    internal fun getPushEventType(eventType: BrazePushEventType): String? {
-        return when (eventType) {
-            BrazePushEventType.NOTIFICATION_RECEIVED -> "push_received"
-            BrazePushEventType.NOTIFICATION_OPENED -> "push_opened"
-            else -> null
         }
     }
 
@@ -669,9 +524,15 @@ class BrazeReactBridgeImpl(
         )
     }
 
-    fun disableSDK() = Braze.disableSdk(reactApplicationContext)
+    fun disableSDK() {
+        eventSubscriptionHandler.detachFromBraze()
+        Braze.disableSdk(reactApplicationContext)
+    }
 
-    fun enableSDK() = Braze.enableSdk(reactApplicationContext)
+    fun enableSDK() {
+        Braze.enableSdk(reactApplicationContext)
+        eventSubscriptionHandler.attachToBraze(brazeUnlessDelayedInitialization())
+    }
 
     fun requestLocationInitialization() = braze.requestLocationInitialization()
 
@@ -710,14 +571,8 @@ class BrazeReactBridgeImpl(
         }
     }
 
-    fun subscribeToInAppMessage(useBrazeUI: Boolean) {
-        inAppMessageDisplayOperation = if (useBrazeUI) {
-            InAppMessageOperation.DISPLAY_NOW
-        } else {
-            InAppMessageOperation.DISPLAY_LATER
-        }
-        setDefaultInAppMessageListener()
-    }
+    fun subscribeToInAppMessage(useBrazeUI: Boolean) =
+        eventSubscriptionHandler.configureInAppMessageHandling(useBrazeUI)
 
     fun hideCurrentInAppMessage() =
         BrazeInAppMessageManager.getInstance().hideCurrentlyDisplayingInAppMessage(true)
@@ -887,44 +742,8 @@ class BrazeReactBridgeImpl(
         }
     }
 
-    fun addListener(eventName: String) {
-        when (eventName) {
-            PUSH_NOTIFICATION_EVENT_NAME -> {
-                brazelog { "Adding push notification event listener $eventName" }
-                subscribeToPushNotificationEvents()
-            }
-
-            IN_APP_MESSAGE_RECEIVED_EVENT_NAME -> {
-                val listener = BrazeInAppMessageManager.getInstance().inAppMessageManagerListener
-                if (listener is DefaultInAppMessageManagerListener) {
-                    brazelog { "Adding in-app message event listener $eventName" }
-                    setDefaultInAppMessageListener()
-                }
-            }
-        }
-    }
-
-    fun removeListeners(@Suppress("UNUSED_PARAMETER") count: Int) {
-        // Dummy method required to suppress NativeEventEmitter warnings.
-    }
-
-    /**
-     * Updates the last known Content Card refresh data
-     */
-    private fun updateContentCardsIfNeeded(event: ContentCardsUpdatedEvent) {
-        if (event.timestampSeconds > contentCardsUpdatedAt) {
-            contentCardsLock.withLock {
-                contentCardsUpdatedAt = event.timestampSeconds
-                contentCards.clear()
-                contentCards.addAll(event.allCards)
-            }
-        }
-    }
-
     private fun getContentCardById(id: String): Card? =
-        contentCardsLock.withLock {
-            contentCards.firstOrNull { it.id == id }
-        }
+        braze.getCachedContentCards()?.firstOrNull { it.id == id }
 
     fun getAllFeatureFlags(promise: Promise) {
         val data = getMutableArray()
@@ -983,25 +802,6 @@ class BrazeReactBridgeImpl(
         braze.setGoogleAdvertisingId(advertisingId, adTrackingEnabled)
     }
 
-    private fun setDefaultInAppMessageListener() {
-        BrazeInAppMessageManager.getInstance()
-            .setCustomInAppMessageManagerListener(
-                object : DefaultInAppMessageManagerListener() {
-                    override fun beforeInAppMessageDisplayed(inAppMessage: IInAppMessage): InAppMessageOperation {
-                        val parameters: WritableMap = getMutableMap()
-                        val inAppMessageJSON = mapInAppMessage(inAppMessage)
-                        parameters.putMap("inAppMessage", inAppMessageJSON)
-
-                        // Send to Javascript layer
-                        reactApplicationContext
-                            .getJSModule(RCTDeviceEventEmitter::class.java)
-                            .emit(IN_APP_MESSAGE_RECEIVED_EVENT_NAME, parameters)
-                        return inAppMessageDisplayOperation
-                    }
-                }
-            )
-    }
-
     companion object {
         const val NAME = "BrazeReactBridge"
 
@@ -1013,13 +813,6 @@ class BrazeReactBridgeImpl(
 
         /** Promise `code` passed to [Promise.reject] when [logout] fails. */
         const val LOGOUT_ERROR = "LOGOUT_ERROR"
-
-        private const val CONTENT_CARDS_UPDATED_EVENT_NAME = "contentCardsUpdated"
-        private const val BANNER_CARDS_UPDATED_EVENT_NAME = "bannerCardsUpdated"
-        private const val FEATURE_FLAGS_UPDATED_EVENT_NAME = "featureFlagsUpdated"
-        private const val SDK_AUTH_ERROR_EVENT_NAME = "sdkAuthenticationError"
-        private const val IN_APP_MESSAGE_RECEIVED_EVENT_NAME = "inAppMessageReceived"
-        private const val PUSH_NOTIFICATION_EVENT_NAME = "pushNotificationEvent"
 
         /**
          * Note that for non-primitive or non-String arguments, Callbacks must be invoked with `Writable`

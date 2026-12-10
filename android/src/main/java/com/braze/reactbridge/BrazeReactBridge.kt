@@ -7,15 +7,52 @@ import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 
 @Suppress("TooManyFunctions", "UnusedParameter")
-class BrazeReactBridge(reactContext: ReactApplicationContext) : NativeBrazeReactModuleSpec(reactContext) {
-    val brazeImpl = BrazeReactBridgeImpl(reactContext, reactContext.currentActivity)
+class BrazeReactBridge(reactContext: ReactApplicationContext) :
+    NativeBrazeReactModuleSpec(reactContext),
+    BrazeEventEmitter {
+    val brazeImpl = BrazeReactBridgeImpl(reactContext, this)
 
     override fun getName(): String {
         return BrazeReactBridgeImpl.NAME
     }
 
+    override fun invalidate() {
+        super.invalidate()
+        brazeImpl.invalidate()
+    }
+
+    // The events emitted here arrive from native subscriptions that exist before JavaScript is ready: the SDK
+    // can deliver cached data as soon as the module is constructed. React installs the emitter callback after
+    // construction, and the generated `emitOn*` methods in React Native 0.82 through 0.86 call it without a
+    // null check, so emitting too early would throw. Dropping those events matches the behavior when no
+    // JavaScript listener exists yet.
+    private inline fun emitWhenReady(emit: () -> Unit) {
+        if (mEventEmitterCallback != null) {
+            emit()
+        }
+    }
+
+    override fun emitContentCardsUpdated(payload: ReadableMap) = emitWhenReady { emitOnContentCardsUpdated(payload) }
+    override fun emitBannerCardsUpdated(payload: ReadableMap) = emitWhenReady { emitOnBannerCardsUpdated(payload) }
+    override fun emitFeatureFlagsUpdated(payload: ReadableArray) =
+        emitWhenReady { emitOnFeatureFlagsUpdated(payload) }
+    override fun emitSdkAuthenticationError(payload: ReadableMap) =
+        emitWhenReady { emitOnSdkAuthenticationError(payload) }
+    override fun emitInAppMessageReceived(payload: ReadableMap) =
+        emitWhenReady { emitOnInAppMessageReceived(payload) }
+    override fun emitPushNotificationEvent(payload: ReadableMap) =
+        emitWhenReady { emitOnPushNotificationEvent(payload) }
+
     override fun initialize(apiKey: String, endpoint: String) {
         brazeImpl.initialize(apiKey, endpoint)
+    }
+
+    override fun startObserving(eventType: String) {
+        brazeImpl.startObserving(eventType)
+    }
+
+    override fun stopObserving(eventType: String) {
+        brazeImpl.stopObserving(eventType)
     }
 
     override fun getInitialURL(callback: Callback) {
@@ -382,13 +419,5 @@ class BrazeReactBridge(reactContext: ReactApplicationContext) : NativeBrazeReact
 
     override fun updateTrackingPropertyAllowList(allowList: ReadableMap) {
         // iOS only
-    }
-
-    override fun addListener(eventType: String) {
-        brazeImpl.addListener(eventType)
-    }
-
-    override fun removeListeners(count: Double) {
-        brazeImpl.removeListeners(count.toInt())
     }
 }

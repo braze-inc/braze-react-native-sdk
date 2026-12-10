@@ -1,6 +1,6 @@
 {
   "name": "@braze/react-native-sdk",
-  "version": "24.0.1",
+  "version": "25.0.0",
   "description": "Braze SDK for React Native.",
   "main": "src/index.js",
   "types": "src/index.d.ts",
@@ -33,15 +33,21 @@
   },
   "homepage": "https://github.com/braze-inc/braze-react-native-sdk#readme",
   "devDependencies": {
+    "@babel/core": "^7.25.2",
+    "@react-native/babel-preset": "^0.82.0",
     "eslint": "9.39.4",
     "eslint-config-standard": "^17.0.0",
     "eslint-config-standard-jsx": "^11.0.0",
     "eslint-config-standard-react": "^11.0.1",
     "eslint-plugin-promise": "^6.0.0",
     "eslint-plugin-react": "^7.30.0",
-    "react": "^17.0.2",
-    "react-native": "^0.71.0",
-    "metro-babel-register": "^0.84.0"
+    "react": "^19.1.1",
+    "react-native": "^0.82.0",
+    "metro-babel-register": "^0.84.0",
+    "prettier": "^3.8.1"
+  },
+  "peerDependencies": {
+    "react-native": ">=0.82.0"
   },
   "codegenConfig": {
     "name": "BrazeReactModuleSpec",
@@ -55,5 +61,8 @@
         "BrazeBannerView": "BrazeBannerView"
       }
     }
+  },
+  "swiftpmConfig": {
+    "name": "braze_react_native_sdk"
   }
 }

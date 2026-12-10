@@ -1,0 +1,49 @@
+import groovy.json.JsonSlurper
+
+def minReactNativeVersion = '0.82.0'
+
+ext.findBrazeReactNativeVersion = { File appRoot ->
+  def packageJson = null
+
+  // Resolve from the consuming app so linked or workspace installs do not select a react-native
+  // development dependency nested inside this SDK.
+  try {
+    def resolved = providers.exec {
+      commandLine 'node', '--print', "require.resolve('react-native/package.json')"
+      workingDir appRoot
+    }.standardOutput.asText.get().trim()
+    packageJson = resolved ? new File(resolved) : null
+  } catch (Exception ignored) {
+    // Fall back to walking up from the consuming app when Node resolution is unavailable.
+    for (def dir = appRoot; dir != null; dir = dir.parentFile) {
+      def candidate = new File(dir, 'node_modules/react-native/package.json')
+      if (candidate.exists()) {
+        packageJson = candidate
+        break
+      }
+    }
+  }
+
+  if (packageJson == null || !packageJson.exists()) {
+    return null
+  }
+  return new JsonSlurper().parse(packageJson).version
+}
+
+ext.requireBrazeSupportedReactNativeVersion = { String reactNativeVersion ->
+  if (reactNativeVersion == null) {
+    return
+  }
+
+  def versionParts = reactNativeVersion.tokenize('-')[0].tokenize('.').collect { it.toInteger() }
+  def minimumVersionParts = minReactNativeVersion.tokenize('.').collect { it.toInteger() }
+  // Nightly builds are versioned `0.0.0-<date>-<sha>`.
+  def isNightly = versionParts == [0, 0, 0]
+  if (!isNightly && versionParts[0] == 0 && versionParts[1] < minimumVersionParts[1]) {
+    def minimumVersionLabel = minimumVersionParts[0..1].join('.')
+    throw new GradleException(
+      "@braze/react-native-sdk requires React Native ${minimumVersionLabel} or later (found ${reactNativeVersion}). " +
+      "See https://reactnative.dev/docs/upgrading to upgrade."
+    )
+  }
+}

@@ -33,7 +33,4 @@ class BrazeBannerManager(context: ReactApplicationContext) :
         super.onDropViewInstance(view)
         view.bannerView.destroy()
     }
-
-    override fun getExportedCustomBubblingEventTypeConstants(): Map<String?, Any?>? =
-        BrazeBannerManagerImpl.getExportedCustomBubblingEventTypeConstants()
 }

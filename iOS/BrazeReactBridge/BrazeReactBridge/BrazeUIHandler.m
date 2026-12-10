@@ -20,8 +20,11 @@
   return self;
 }
 
-/// Returns NO if there is an `inAppMessagePresenter` that has a custom (non-`self`) delegate already set. Otherwise, returns YES.
-- (BOOL)canSetDefaultInAppMessagePresenterDelegate:(Braze *)braze {
+/// Returns NO if `braze` is nil or has an `inAppMessagePresenter` with a custom (non-`self`) delegate already set. Otherwise, returns YES.
+- (BOOL)canSetDefaultInAppMessagePresenterDelegate:(nullable Braze *)braze {
+  if (braze == nil) {
+    return NO;
+  }
   BrazeInAppMessageUI *inAppMessageUI = (BrazeInAppMessageUI *)braze.inAppMessagePresenter;
   if ([inAppMessageUI respondsToSelector:@selector(delegate)]) {
     return inAppMessageUI.delegate == nil || inAppMessageUI.delegate == self;
@@ -30,23 +33,38 @@
   }
 }
 
-- (void)setDefaultInAppMessagePresenter:(Braze *)braze {
+- (void)setDefaultInAppMessagePresenter:(nullable Braze *)braze {
+  if (braze == nil) {
+    return;
+  }
   BrazeInAppMessageUI *inAppMessageUI = [[BrazeInAppMessageUI alloc] init];
   braze.inAppMessagePresenter = inAppMessageUI;
 }
 
-- (void)useDefaultPresenterDelegate:(Braze *)braze {
+- (void)useDefaultPresenterDelegate:(nullable Braze *)braze {
+  if (braze == nil) {
+    return;
+  }
   if (!braze.inAppMessagePresenter) {
     [self setDefaultInAppMessagePresenter:braze];
   }
   ((BrazeInAppMessageUI *)braze.inAppMessagePresenter).delegate = self;
 }
 
-- (void)deinitPresenterDelegate:(Braze *)braze {
-  ((BrazeInAppMessageUI *)braze.inAppMessagePresenter).delegate = nil;
+- (void)deinitPresenterDelegate:(nullable Braze *)braze {
+  if (braze == nil) {
+    return;
+  }
+  BrazeInAppMessageUI *inAppMessageUI = (BrazeInAppMessageUI *)braze.inAppMessagePresenter;
+  if ([inAppMessageUI respondsToSelector:@selector(delegate)] && inAppMessageUI.delegate == self) {
+    inAppMessageUI.delegate = nil;
+  }
 }
 
-- (void)launchContentCards:(Braze *)braze dismissAutomatically:(BOOL)dismissAutomatically {
+- (void)launchContentCards:(nullable Braze *)braze dismissAutomatically:(BOOL)dismissAutomatically {
+  if (braze == nil) {
+    return;
+  }
   UIWindow * _Nullable keyWindow = [[UIApplication sharedApplication] keyWindow];
 
   // Fallback for iOS 13+ where keyWindow is deprecated
@@ -72,8 +90,14 @@
   }
 }
 
-- (void)dismissInAppMessage:(Braze *)braze {
-  [(BrazeInAppMessageUI *)braze.inAppMessagePresenter dismiss];
+- (void)dismissInAppMessage:(nullable Braze *)braze {
+  if (braze == nil) {
+    return;
+  }
+  BrazeInAppMessageUI *inAppMessageUI = (BrazeInAppMessageUI *)braze.inAppMessagePresenter;
+  if ([inAppMessageUI respondsToSelector:@selector(dismiss)]) {
+    [inAppMessageUI dismiss];
+  }
 }
 
 #pragma mark - `BrazeInAppMessageUIDelegate`
@@ -81,11 +105,12 @@
 - (enum BRZInAppMessageUIDisplayChoice)inAppMessage:(BrazeInAppMessageUI *)ui
                             displayChoiceForMessage:(BRZInAppMessageRaw *)message {
   NSDictionary * _Nullable eventData = [BrazeReactDataTranslator formatInAppMessage:message];
+  BrazeInAppMessageCallback onInAppMessageReceived = self.onInAppMessageReceived;
   if (eventData == nil || [eventData count] == 0) {
     NSLog(@"Received malformed in-app message in iOS layer. Not sending to JS layer.");
-  } else {
+  } else if (onInAppMessageReceived != nil) {
     // Send valid message to JavaScript layer
-    [self.eventEmitter sendEventWithName:@"inAppMessageReceived" body:eventData];
+    onInAppMessageReceived(eventData);
   }
 
   return self.showInAppMessagesAutomaticallyInDefaultDelegate

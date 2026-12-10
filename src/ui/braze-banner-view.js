@@ -1,8 +1,6 @@
-import { requireNativeComponent, StyleSheet } from 'react-native';
+import { StyleSheet } from 'react-native';
 import React, { useState } from 'react';
-
-const isFabricEnabled = global.nativeFabricUIManager != null;
-const NativeBannerView = isFabricEnabled ? require('../specs/BrazeBannerViewNativeComponent').default : requireNativeComponent('BrazeBannerView');
+import NativeBannerView from '../specs/BrazeBannerViewNativeComponent';
 
 const BannerView = ({ onHeightChanged, onDismiss, style, placementId, ...props }) => {
   const [height, setHeight] = useState(0);
@@ -39,4 +37,5 @@ const BannerView = ({ onHeightChanged, onDismiss, style, placementId, ...props }
     />
   );
 };
+
 export default BannerView;

@@ -1,5 +1,6 @@
 #import "BrazeReactBridge.h"
 #import "BrazeReactDataTranslator.h"
+#import <React/RCTInvalidating.h>
 #import <React/RCTLog.h>
 #import <React/RCTConvert.h>
 #import <React/RCTBundleURLProvider.h>
@@ -8,51 +9,95 @@
 #import "BrazeReactUtils.h"
 #import "BrazeUIHandler.h"
 
-#if __has_include(<braze_react_native_sdk/braze_react_native_sdk-Swift.h>)
-#import <braze_react_native_sdk/braze_react_native_sdk-Swift.h>
-#else
-#import "braze_react_native_sdk-Swift.h"
-#endif
+#import "BrazeReactSwiftInterface.h"
 
-#ifdef RCT_NEW_ARCH_ENABLED
 #import <BrazeReactModuleSpec/BrazeReactModuleSpec.h>
-#endif
+#include <mutex>
 
-static NSString *const kContentCardsUpdatedEvent = @"contentCardsUpdated";
-static NSString *const kBannerCardsUpdatedEvent = @"bannerCardsUpdated";
-static NSString *const kFeatureFlagsUpdatedEvent = @"featureFlagsUpdated";
-static NSString *const kSdkAuthenticationErrorEvent = @"sdkAuthenticationError";
-static NSString *const kInAppMessageReceivedEvent = @"inAppMessageReceived";
-static NSString *const kPushNotificationEvent = @"pushNotificationEvent";
+@interface BrazeReactBridge () <NativeBrazeReactModuleSpec, RCTInvalidating>
 
-@interface BrazeReactBridge () <BrazeSDKAuthDelegate>
-
-@property (strong, nonatomic) BRZCancellable *contentCardsSubscription;
-@property (strong, nonatomic) BRZCancellable *bannersSubscription;
-@property (strong, nonatomic) BRZCancellable *featureFlagsSubscription;
-@property (strong, nonatomic) BRZCancellable *notificationSubscription;
+@property (strong, nonatomic) BrazeUIHandler *uiHandler;
+@property (strong, nonatomic) EventSubscriptionHandler *eventSubscriptionHandler;
 
 @end
 
 static Braze *braze;
-static BrazeUIHandler *brazeUIHandler;
+static __weak BrazeReactBridge *currentBridgeInstance;
 
 @implementation BrazeReactBridge {
-  bool hasListeners;
+  NativeBrazeReactModuleSpecBase *_eventEmitter;
+  // The generated emitter copies its callback without synchronization. Braze delivers events from its own queues,
+  // so installing the callback and emitting must not overlap.
+  std::mutex _eventEmitterMutex;
 }
 
 #pragma mark - Setup
 
+- (instancetype)init {
+  if (self = [super init]) {
+    if (currentBridgeInstance != self) {
+      [currentBridgeInstance invalidate];
+    }
+    currentBridgeInstance = self;
+    _eventEmitter = [NativeBrazeReactModuleSpecBase new];
+    _uiHandler = [[BrazeUIHandler alloc] init];
+    __weak BrazeReactBridge *weakSelf = self;
+    _eventSubscriptionHandler = [[EventSubscriptionHandler alloc]
+        initWithBraze:braze
+            uiHandler:_uiHandler
+            eventSink:^(NSString *eventName, id payload) {
+              [weakSelf emitEventWithName:eventName payload:payload];
+            }];
+  }
+  return self;
+}
+
+- (void)invalidate {
+  [self.eventSubscriptionHandler invalidate];
+  {
+    std::lock_guard<std::mutex> lock(_eventEmitterMutex);
+    _eventEmitter = nil;
+  }
+  if (currentBridgeInstance == self) {
+    currentBridgeInstance = nil;
+  }
+}
+
+- (void)setEventEmitterCallback:(EventEmitterCallbackWrapper *)eventEmitterCallbackWrapper {
+  std::lock_guard<std::mutex> lock(_eventEmitterMutex);
+  [_eventEmitter setEventEmitterCallback:eventEmitterCallbackWrapper];
+}
+
+- (void)withEventEmitter:(void (^)(NativeBrazeReactModuleSpecBase *eventEmitter))block {
+  std::lock_guard<std::mutex> lock(_eventEmitterMutex);
+  block(_eventEmitter);
+}
+
+- (void)emitEventWithName:(NSString *)eventName payload:(id)payload {
+  [self withEventEmitter:^(NativeBrazeReactModuleSpecBase *eventEmitter) {
+    if ([eventName isEqualToString:[BrazeReactEventNames contentCardsUpdated]]) {
+      [eventEmitter emitOnContentCardsUpdated:payload];
+    } else if ([eventName isEqualToString:[BrazeReactEventNames bannerCardsUpdated]]) {
+      [eventEmitter emitOnBannerCardsUpdated:payload];
+    } else if ([eventName isEqualToString:[BrazeReactEventNames featureFlagsUpdated]]) {
+      [eventEmitter emitOnFeatureFlagsUpdated:payload];
+    } else if ([eventName isEqualToString:[BrazeReactEventNames sdkAuthenticationError]]) {
+      [eventEmitter emitOnSdkAuthenticationError:payload];
+    } else if ([eventName isEqualToString:[BrazeReactEventNames inAppMessageReceived]]) {
+      [eventEmitter emitOnInAppMessageReceived:payload];
+    } else if ([eventName isEqualToString:[BrazeReactEventNames pushNotificationEvent]]) {
+      [eventEmitter emitOnPushNotificationEvent:payload];
+    }
+  }];
+}
+
 + (Braze *)createBrazeInstance:(BRZConfiguration *)configuration {
   [configuration.api addSDKMetadata:@[BRZSDKMetadata.reactnative]];
-  #ifdef RCT_NEW_ARCH_ENABLED
   [configuration.api addSDKMetadata:@[BRZSDKMetadata.reactnativenewarch]];
-  #endif
   configuration.api.sdkFlavor = BRZSDKFlavorReact;
   Braze *instance = [[Braze alloc] initWithConfiguration:configuration];
   braze = instance;
-  brazeUIHandler = [[BrazeUIHandler alloc] init];
-  [brazeUIHandler setDefaultInAppMessagePresenter:braze];
+  [[[BrazeUIHandler alloc] init] setDefaultInAppMessagePresenter:braze];
   [BrazeReactUtils setBraze:braze];
   return instance;
 }
@@ -60,7 +105,10 @@ static BrazeUIHandler *brazeUIHandler;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-implementations"
 + (Braze *)initBraze:(BRZConfiguration *)configuration {
-  return [self createBrazeInstance:configuration];
+  [currentBridgeInstance.eventSubscriptionHandler detachFromBraze];
+  Braze *instance = [self createBrazeInstance:configuration];
+  [currentBridgeInstance.eventSubscriptionHandler attachToBraze:instance];
+  return instance;
 }
 #pragma clang diagnostic pop
 
@@ -75,73 +123,12 @@ static BrazeUIHandler *brazeUIHandler;
 
 RCT_EXPORT_MODULE()
 
-/// The `startObserving` method will be called as soon as the first `Braze.addListener` method is called.
-- (void)startObserving {
-  hasListeners = YES;
-  [self subscribeToEvents];
+- (void)startObserving:(NSString *)eventType {
+  [self.eventSubscriptionHandler startObserving:eventType];
 }
 
-// The `stopObserving` method will be called when the last listener is removed, or when the JS bridge is being torn down.
-- (void)stopObserving {
-  hasListeners = NO;
-  [self cancelSubscriptions];
-}
-
-/// Subscribes to Braze Content Cards, Banners, SDK Authentication Errors, Feature Flags,
-/// Push Notifications, and In-App Message events, forwarding them to the React Native layer.
-- (void)subscribeToEvents {
-  braze.sdkAuthDelegate = self;
-  brazeUIHandler.eventEmitter = self;
-
-  self.contentCardsSubscription = [braze.contentCards subscribeToUpdates:^(NSArray<BRZContentCardRaw *> * _Nonnull cards) {
-    RCTLogInfo(@"Received Content Cards array via subscription of length: %lu", [cards count]);
-    NSMutableDictionary *eventData = [NSMutableDictionary dictionary];
-    eventData[@"cards"] = RCTFormatContentCards(cards);
-    [self sendEventWithName:kContentCardsUpdatedEvent body:eventData];
-  }];
-  self.bannersSubscription = [braze.banners subscribeToUpdates:^(NSDictionary<NSString *,BRZBanner *> * _Nonnull banners) {
-    RCTLogInfo(@"Received Banner Cards array via subscription of length: %lu", [banners count]);
-    NSMutableDictionary *eventData = [NSMutableDictionary dictionary];
-    eventData[@"banners"] = RCTFormatBanners(banners);
-    [self sendEventWithName:kBannerCardsUpdatedEvent body:eventData];
-  }];
-  self.featureFlagsSubscription = [braze.featureFlags subscribeToUpdates:^(NSArray<BRZFeatureFlag *> * _Nonnull featureFlags) {
-    RCTLogInfo(@"Received Feature Flags array via subscription of length: %lu", [featureFlags count]);
-    [self sendEventWithName:kFeatureFlagsUpdatedEvent body:RCTFormatFeatureFlags(featureFlags)];
-  }];
-
-  self.notificationSubscription = [braze.notifications subscribeToUpdates:^(BRZNotificationsPayload * _Nonnull payload) {
-    RCTLogInfo(@"Received push notification via subscription");
-    NSDictionary *eventData = [BrazeReactDataTranslator formatPushPayload:payload withUrlOverride:nil];
-    [self sendEventWithName:kPushNotificationEvent body:eventData];
-  }];
-
-  // Assign a default IAM presenter delegate to publish IAM events to the JavaScript layer.
-  if ([brazeUIHandler canSetDefaultInAppMessagePresenterDelegate:braze]) {
-    [brazeUIHandler useDefaultPresenterDelegate:braze];
-  }
-}
-
-/// Cancels all active event subscriptions and clears delegates.
-- (void)cancelSubscriptions {
-  braze.sdkAuthDelegate = nil;
-  [brazeUIHandler deinitPresenterDelegate:braze];
-  self.contentCardsSubscription = nil;
-  self.bannersSubscription = nil;
-  self.featureFlagsSubscription = nil;
-  self.notificationSubscription = nil;
-}
-
-- (NSArray<NSString *> *)supportedEvents {
-  return @[
-    kContentCardsUpdatedEvent,
-    kBannerCardsUpdatedEvent,
-    kFeatureFlagsUpdatedEvent,
-    kSdkAuthenticationErrorEvent,
-    kInAppMessageReceivedEvent,
-    kPushNotificationEvent
-  ];
-
+- (void)stopObserving:(NSString *)eventType {
+  [self.eventSubscriptionHandler stopObserving:eventType];
 }
 
 - (NSDictionary *)constantsToExport {
@@ -178,11 +165,11 @@ RCT_EXPORT_MODULE()
 
 #pragma mark - Bridge bindings
 
-RCT_EXPORT_METHOD(initialize:(NSString *)apiKey endpoint:(NSString *)endpoint) {
+- (void)initialize:(NSString *)apiKey endpoint:(NSString *)endpoint {
   RCTLogInfo(@"Initializing the Braze React Native SDK with API key: %@ and endpoint: %@", apiKey, endpoint);
 
   // Cancel existing subscriptions before tearing down the old instance.
-  [self cancelSubscriptions];
+  [self.eventSubscriptionHandler detachFromBraze];
 
   // Build configuration with the provided API key and endpoint.
   BRZConfiguration *configuration = [[BRZConfiguration alloc] initWithApiKey:apiKey endpoint:endpoint];
@@ -195,20 +182,18 @@ RCT_EXPORT_METHOD(initialize:(NSString *)apiKey endpoint:(NSString *)endpoint) {
   // Create the new Braze instance (tears down and replaces the previous one).
   Braze *instance = [BrazeReactBridge createBrazeInstance:configuration];
 
-  // Re-subscribe to events if JS listeners are active.
-  if (hasListeners) {
-    [self subscribeToEvents];
-  }
-
-  // Execute the post-initialization closure.
+  // Execute the post-initialization closure before subscribing so any custom
+  // delegates configured by the host app take precedence.
   if (BrazeReactInitializer.postInitializationClosure) {
     BrazeReactInitializer.postInitializationClosure(instance);
   }
+
+  [self.eventSubscriptionHandler attachToBraze:instance];
 }
 
 // (Deprecated) Returns push deep links from cold app starts.
 // For more context see getInitialURL() in index.js
-RCT_EXPORT_METHOD(getInitialURL:(RCTResponseSenderBlock)callback) {
+- (void)getInitialURL:(RCTResponseSenderBlock)callback {
   if ([BrazeReactUtils sharedInstance].initialUrlString != nil) {
     [self reportResultWithCallback:callback andError:nil andResult:[BrazeReactUtils sharedInstance].initialUrlString];
   } else {
@@ -218,7 +203,7 @@ RCT_EXPORT_METHOD(getInitialURL:(RCTResponseSenderBlock)callback) {
 
 // Returns push payload from cold app starts.
 // For more context see getInitialPushPayload() in index.js.
-RCT_EXPORT_METHOD(getInitialPushPayload:(RCTResponseSenderBlock)callback) {
+- (void)getInitialPushPayload:(RCTResponseSenderBlock)callback {
   if ([BrazeReactUtils sharedInstance].initialPushPayload != nil) {
     RCTLogInfo(@"getInitialPushPayload() called with initialPushPayload: %@", [BrazeReactUtils sharedInstance].initialPushPayload);
     [self reportResultWithCallback:callback andError:nil andResult:[BrazeReactUtils sharedInstance].initialPushPayload];
@@ -228,17 +213,17 @@ RCT_EXPORT_METHOD(getInitialPushPayload:(RCTResponseSenderBlock)callback) {
   }
 }
 
-RCT_EXPORT_METHOD(getDeviceId:(RCTResponseSenderBlock)callback) {
+- (void)getDeviceId:(RCTResponseSenderBlock)callback {
   NSString *deviceId = [braze deviceId];
   [self reportResultWithCallback:callback andError:nil andResult:deviceId];
 }
 
-RCT_EXPORT_METHOD(changeUser:(NSString *)userId signature:(NSString *)signature) {
+- (void)changeUser:(NSString *)userId signature:(NSString *)signature {
   RCTLogInfo(@"braze changeUser with values %@ %@", userId, signature);
   [braze changeUser:userId sdkAuthSignature:signature];
 }
 
-RCT_EXPORT_METHOD(getUserId:(RCTResponseSenderBlock)callback) {
+- (void)getUserId:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"getUserId called");
   NSString *userId = braze.user.identifier;
   if (!userId) {
@@ -248,12 +233,12 @@ RCT_EXPORT_METHOD(getUserId:(RCTResponseSenderBlock)callback) {
   }
 }
 
-RCT_EXPORT_METHOD(addAlias:(NSString *)aliasName aliasLabel:(NSString *)aliasLabel) {
+- (void)addAlias:(NSString *)aliasName aliasLabel:(NSString *)aliasLabel {
   RCTLogInfo(@"braze.user addAlias with values %@ %@", aliasName, aliasLabel);
   [braze.user addAlias:aliasName label:aliasLabel];
 }
 
-RCT_EXPORT_METHOD(registerPushToken:(NSString *)token) {
+- (void)registerPushToken:(NSString *)token {
   RCTLogInfo(@"braze registerPushToken with token %@", token);
   // Convert the token (hex representation) to NSData
   NSMutableData* tokenData = [NSMutableData data];
@@ -268,8 +253,8 @@ RCT_EXPORT_METHOD(registerPushToken:(NSString *)token) {
   [braze.notifications registerDeviceToken:tokenData];
 }
 
-RCT_EXPORT_METHOD(logCustomEvent:(NSString *)eventName
-                  eventProperties:(NSDictionary *)eventProperties) {
+- (void)logCustomEvent:(NSString *)eventName
+                  eventProperties:(NSDictionary *)eventProperties {
   RCTLogInfo(@"braze logCustomEvent with eventName %@", eventName);
   if (!eventProperties) {
     [braze logCustomEvent:eventName];
@@ -323,11 +308,11 @@ RCT_EXPORT_METHOD(logCustomEvent:(NSString *)eventName
   return parsedArray;
 }
 
-RCT_EXPORT_METHOD(logPurchase:(NSString *)productId
+- (void)logPurchase:(NSString *)productId
                   price:(NSString *)price
            currencyCode:(NSString *)currencyCode
                quantity:(double)quantity
-     purchaseProperties:(NSDictionary *)purchaseProperties) {
+     purchaseProperties:(NSDictionary *)purchaseProperties {
   RCTLogInfo(@"braze logPurchase with productIdentifier %@", productId);
   double decimalPrice = [[NSDecimalNumber decimalNumberWithString:price] doubleValue];
   if (!purchaseProperties) {
@@ -340,22 +325,22 @@ RCT_EXPORT_METHOD(logPurchase:(NSString *)productId
 
 #pragma mark - User Attributes
 
-RCT_EXPORT_METHOD(setFirstName:(NSString *)firstName) {
+- (void)setFirstName:(NSString *)firstName {
   RCTLogInfo(@"braze.user.firstName =  %@", firstName);
   [braze.user setFirstName:firstName];
 }
 
-RCT_EXPORT_METHOD(setLastName:(NSString *)lastName) {
+- (void)setLastName:(NSString *)lastName {
   RCTLogInfo(@"braze.user.lastName =  %@", lastName);
   [braze.user setLastName:lastName];
 }
 
-RCT_EXPORT_METHOD(setEmail:(NSString *)email) {
+- (void)setEmail:(NSString *)email {
   RCTLogInfo(@"braze.user.email =  %@", email);
   [braze.user setEmail:email];
 }
 
-RCT_EXPORT_METHOD(setDateOfBirth:(double)year month:(double)month day:(double)day) {
+- (void)setDateOfBirth:(double)year month:(double)month day:(double)day {
   // Use the Gregorian calendar to standardize the input regardless of user's device settings.
   NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
   NSDateComponents *components = [[NSDateComponents alloc] init];
@@ -372,17 +357,17 @@ RCT_EXPORT_METHOD(setDateOfBirth:(double)year month:(double)month day:(double)da
   RCTLogInfo(@"braze.user.dateOfBirth = %@", dateString);
 }
 
-RCT_EXPORT_METHOD(setCountry:(NSString *)country) {
+- (void)setCountry:(NSString *)country {
   RCTLogInfo(@"braze.user.country =  %@", country);
   [braze.user setCountry:country];
 }
 
-RCT_EXPORT_METHOD(setHomeCity:(NSString *)homeCity) {
+- (void)setHomeCity:(NSString *)homeCity {
   RCTLogInfo(@"braze.user.homeCity =  %@", homeCity);
   [braze.user setHomeCity:homeCity];
 }
 
-RCT_EXPORT_METHOD(setGender:(NSString *)gender callback:(RCTResponseSenderBlock)callback) {
+- (void)setGender:(NSString *)gender callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.gender =  %@", gender);
   if (!gender) {
     [braze.user setGender:nil];
@@ -427,17 +412,17 @@ RCT_EXPORT_METHOD(setGender:(NSString *)gender callback:(RCTResponseSenderBlock)
   }
 }
 
-RCT_EXPORT_METHOD(setLanguage:(NSString *)language) {
+- (void)setLanguage:(NSString *)language {
   RCTLogInfo(@"braze.user.language =  %@", language);
   [braze.user setLanguage:language];
 }
 
-RCT_EXPORT_METHOD(setPhoneNumber:(NSString *)phone) {
+- (void)setPhoneNumber:(NSString *)phone {
   RCTLogInfo(@"braze.user.phone =  %@", phone);
   [braze.user setPhoneNumber:phone];
 }
 
-RCT_EXPORT_METHOD(addToSubscriptionGroup:(NSString *)groupId callback:(RCTResponseSenderBlock)callback) {
+- (void)addToSubscriptionGroup:(NSString *)groupId callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user addToSubscriptionGroupWithGroupId:groupId: =  %@", groupId);
   [braze.user addToSubscriptionGroupWithGroupId:groupId];
   [self reportResultWithCallback:callback
@@ -445,7 +430,7 @@ RCT_EXPORT_METHOD(addToSubscriptionGroup:(NSString *)groupId callback:(RCTRespon
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(removeFromSubscriptionGroup:(NSString *)groupId callback:(RCTResponseSenderBlock)callback) {
+- (void)removeFromSubscriptionGroup:(NSString *)groupId callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user removeFromSubscriptionGroup: =  %@", groupId);
   [braze.user removeFromSubscriptionGroupWithGroupId:groupId];
   [self reportResultWithCallback:callback
@@ -453,7 +438,7 @@ RCT_EXPORT_METHOD(removeFromSubscriptionGroup:(NSString *)groupId callback:(RCTR
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setEmailNotificationSubscriptionType:(NSString *)notificationSubscriptionType callback:(RCTResponseSenderBlock)callback) {
+- (void)setEmailNotificationSubscriptionType:(NSString *)notificationSubscriptionType callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user.emailNotificationSubscriptionType =  %@", notificationSubscriptionType);
   BRZUserSubscriptionState emailNotificationSubscriptionType = [self userSubscriptionStateFrom:notificationSubscriptionType];
   [braze.user setEmailSubscriptionState:emailNotificationSubscriptionType];
@@ -462,7 +447,7 @@ RCT_EXPORT_METHOD(setEmailNotificationSubscriptionType:(NSString *)notificationS
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setPushNotificationSubscriptionType:(NSString *)notificationSubscriptionType callback:(RCTResponseSenderBlock)callback) {
+- (void)setPushNotificationSubscriptionType:(NSString *)notificationSubscriptionType callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.pushNotificationSubscriptionType =  %@", notificationSubscriptionType);
   BRZUserSubscriptionState pushNotificationSubscriptionType = [self userSubscriptionStateFrom:notificationSubscriptionType];
   [braze.user setPushNotificationSubscriptionState:pushNotificationSubscriptionType];
@@ -471,7 +456,7 @@ RCT_EXPORT_METHOD(setPushNotificationSubscriptionType:(NSString *)notificationSu
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setBoolCustomUserAttribute:(NSString *)key value:(BOOL)value callback:(RCTResponseSenderBlock)callback) {
+- (void)setBoolCustomUserAttribute:(NSString *)key value:(BOOL)value callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user setCustomAttributeWithKey:AndBoolValue: =  %@", key);
   [braze.user setCustomAttributeWithKey:key boolValue:value];
   [self reportResultWithCallback:callback
@@ -479,7 +464,7 @@ RCT_EXPORT_METHOD(setBoolCustomUserAttribute:(NSString *)key value:(BOOL)value c
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setStringCustomUserAttribute:(NSString *)key value:(NSString *)value callback:(RCTResponseSenderBlock)callback) {
+- (void)setStringCustomUserAttribute:(NSString *)key value:(NSString *)value callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user setCustomAttributeWithKey:AndStringValue: =  %@", key);
   [braze.user setCustomAttributeWithKey:key stringValue:value];
   [self reportResultWithCallback:callback
@@ -487,7 +472,7 @@ RCT_EXPORT_METHOD(setStringCustomUserAttribute:(NSString *)key value:(NSString *
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setDoubleCustomUserAttribute:(NSString *)key value:(double)value callback:(RCTResponseSenderBlock)callback) {
+- (void)setDoubleCustomUserAttribute:(NSString *)key value:(double)value callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user setCustomAttributeWithKey:AndDoubleValue: =  %@", key);
   [braze.user setCustomAttributeWithKey:key doubleValue:value];
   [self reportResultWithCallback:callback
@@ -495,7 +480,7 @@ RCT_EXPORT_METHOD(setDoubleCustomUserAttribute:(NSString *)key value:(double)val
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setDateCustomUserAttribute:(NSString *)key value:(double)value callback:(RCTResponseSenderBlock)callback) {
+- (void)setDateCustomUserAttribute:(NSString *)key value:(double)value callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user setCustomAttributeWithKey:AndDateValue: =  %@", key);
   NSDate *date = [NSDate dateWithTimeIntervalSince1970:value];
   [braze.user setCustomAttributeWithKey:key dateValue:date];
@@ -504,7 +489,7 @@ RCT_EXPORT_METHOD(setDateCustomUserAttribute:(NSString *)key value:(double)value
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setIntCustomUserAttribute:(NSString *)key value:(double)value callback:(RCTResponseSenderBlock)callback) {
+- (void)setIntCustomUserAttribute:(NSString *)key value:(double)value callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user setCustomAttributeWithKey:AndIntValue: =  %@", key);
   NSInteger intValue = (NSInteger)value;
   [braze.user setCustomAttributeWithKey:key intValue:intValue];
@@ -513,10 +498,10 @@ RCT_EXPORT_METHOD(setIntCustomUserAttribute:(NSString *)key value:(double)value 
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setCustomUserAttributeObject:(NSString *)key
+- (void)setCustomUserAttributeObject:(NSString *)key
                   value:(NSDictionary *)value
                   merge:(BOOL)merge
-                  callback:(RCTResponseSenderBlock)callback) {
+                  callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user setCustomUserAttributeObject:object:: =  %@", key);
   [braze.user setNestedCustomAttributeDictionaryWithKey:key value:value merge:merge];
   [self reportResultWithCallback:callback
@@ -524,7 +509,7 @@ RCT_EXPORT_METHOD(setCustomUserAttributeObject:(NSString *)key
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setCustomUserAttributeArray:(NSString *)key value:(NSArray *)value callback:(RCTResponseSenderBlock)callback) {
+- (void)setCustomUserAttributeArray:(NSString *)key value:(NSArray *)value callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user setCustomUserAttributeArray:array:: =  %@", key);
   for (id item in value) {
     if (![item isKindOfClass:[NSString class]]) {
@@ -541,7 +526,7 @@ RCT_EXPORT_METHOD(setCustomUserAttributeArray:(NSString *)key value:(NSArray *)v
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setCustomUserAttributeObjectArray:(NSString *)key value:(NSArray *)value callback:(RCTResponseSenderBlock)callback) {
+- (void)setCustomUserAttributeObjectArray:(NSString *)key value:(NSArray *)value callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user setCustomUserAttributeObjectArray:array:: =  %@", key);
   for (id item in value) {
     if (![item isKindOfClass:[NSDictionary class]]) {
@@ -558,7 +543,7 @@ RCT_EXPORT_METHOD(setCustomUserAttributeObjectArray:(NSString *)key value:(NSArr
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(unsetCustomUserAttribute:(NSString *)key callback:(RCTResponseSenderBlock)callback) {
+- (void)unsetCustomUserAttribute:(NSString *)key callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user unsetCustomUserAttribute: =  %@", key);
   [braze.user unsetCustomAttributeWithKey:key];
   [self reportResultWithCallback:callback
@@ -566,7 +551,7 @@ RCT_EXPORT_METHOD(unsetCustomUserAttribute:(NSString *)key callback:(RCTResponse
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(incrementCustomUserAttribute:(NSString *)key value:(double)value callback:(RCTResponseSenderBlock)callback) {
+- (void)incrementCustomUserAttribute:(NSString *)key value:(double)value callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user incrementCustomUserAttribute: =  %@", key);
   [braze.user incrementCustomUserAttribute:key by:value];
   [self reportResultWithCallback:callback
@@ -574,7 +559,7 @@ RCT_EXPORT_METHOD(incrementCustomUserAttribute:(NSString *)key value:(double)val
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(addToCustomUserAttributeArray:(NSString *)key value:(NSString *)value callback:(RCTResponseSenderBlock)callback) {
+- (void)addToCustomUserAttributeArray:(NSString *)key value:(NSString *)value callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user addToCustomAttributeArray: =  %@", key);
   [braze.user addToCustomAttributeStringArrayWithKey:key value:value];
   [self reportResultWithCallback:callback
@@ -582,7 +567,7 @@ RCT_EXPORT_METHOD(addToCustomUserAttributeArray:(NSString *)key value:(NSString 
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(removeFromCustomUserAttributeArray:(NSString *)key value:(NSString *)value callback:(RCTResponseSenderBlock)callback) {
+- (void)removeFromCustomUserAttributeArray:(NSString *)key value:(NSString *)value callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user removeFromCustomAttributeArrayWithKey: =  %@", key);
   [braze.user removeFromCustomAttributeStringArrayWithKey:key value:value];
   [self reportResultWithCallback:callback
@@ -590,7 +575,7 @@ RCT_EXPORT_METHOD(removeFromCustomUserAttributeArray:(NSString *)key value:(NSSt
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(setAttributionData:(NSString *)network campaign:(NSString *)campaign adGroup:(NSString *)adGroup creative:(NSString *)creative) {
+- (void)setAttributionData:(NSString *)network campaign:(NSString *)campaign adGroup:(NSString *)adGroup creative:(NSString *)creative {
   RCTLogInfo(@"braze.user setAttributionData");
   BRZUserAttributionData *attributionData = [[BRZUserAttributionData alloc]
                                              initWithNetwork:network
@@ -600,11 +585,11 @@ RCT_EXPORT_METHOD(setAttributionData:(NSString *)network campaign:(NSString *)ca
   [braze.user setAttributionData:attributionData];
 }
 
-RCT_EXPORT_METHOD(setLastKnownLocation:(double)latitude
+- (void)setLastKnownLocation:(double)latitude
                   longitude:(double)longitude
                   altitude:(double)altitude
                   horizontalAccuracy:(double)horizontalAccuracy
-                  verticalAccuracy:(double)verticalAccuracy) {
+                  verticalAccuracy:(double)verticalAccuracy {
   RCTLogInfo(@"setLastKnownLocationWithLatitude called with latitude: %g, longitude: %g, horizontalAccuracy: %g, altitude: %g, and verticalAccuracy: %g", latitude, longitude, horizontalAccuracy, altitude, verticalAccuracy);
   if (horizontalAccuracy < 0) {
     RCTLogInfo(@"Horizontal accuracy is invalid. This is a no-op in iOS.");
@@ -629,13 +614,13 @@ RCT_EXPORT_METHOD(setLastKnownLocation:(double)latitude
   return nil;
 }
 
-RCT_EXPORT_METHOD(launchContentCards:(BOOL)dismissAutomaticallyOnCardClick) {
+- (void)launchContentCards:(BOOL)dismissAutomaticallyOnCardClick {
   RCTLogInfo(@"launchContentCards called");
-  [brazeUIHandler launchContentCards:braze
+  [self.uiHandler launchContentCards:braze
                 dismissAutomatically:dismissAutomaticallyOnCardClick];
 }
 
-RCT_EXPORT_METHOD(getContentCards:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject) {
+- (void)getContentCards:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   RCTLogInfo(@"getContentCards called");
 
   [braze.contentCards requestRefreshWithCompletion:^(
@@ -645,16 +630,16 @@ RCT_EXPORT_METHOD(getContentCards:(RCTPromiseResolveBlock)resolve reject:(RCTPro
         reject(@"Content Card refresh error", refreshError.description, refreshError);
         return;
       }
-      resolve(RCTFormatContentCards(cards));
+      resolve([BrazeReactDataTranslator formatContentCards:cards]);
     }];
 }
 
-RCT_EXPORT_METHOD(getCachedContentCards:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject) {
+- (void)getCachedContentCards:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
     RCTLogInfo(@"getCachedContentCards called");
-    resolve(RCTFormatContentCards([braze.contentCards cards]));
+    resolve([BrazeReactDataTranslator formatContentCards:braze.contentCards.cards]);
 }
 
-RCT_EXPORT_METHOD(logContentCardClicked:(NSString *)idString) {
+- (void)logContentCardClicked:(NSString *)idString {
   BRZContentCardRaw *cardToClick = [self getContentCardById:idString];
   if (cardToClick) {
     RCTLogInfo(@"logContentCardClicked with id %@", idString);
@@ -662,7 +647,7 @@ RCT_EXPORT_METHOD(logContentCardClicked:(NSString *)idString) {
   }
 }
 
-RCT_EXPORT_METHOD(logContentCardDismissed:(NSString *)idString) {
+- (void)logContentCardDismissed:(NSString *)idString {
   BRZContentCardRaw *cardToClick = [self getContentCardById:idString];
   if (cardToClick) {
     RCTLogInfo(@"logDismissed with id %@", idString);
@@ -670,7 +655,7 @@ RCT_EXPORT_METHOD(logContentCardDismissed:(NSString *)idString) {
   }
 }
 
-RCT_EXPORT_METHOD(logContentCardImpression:(NSString *)idString) {
+- (void)logContentCardImpression:(NSString *)idString {
   BRZContentCardRaw *cardToClick = [self getContentCardById:idString];
   if (cardToClick) {
     RCTLogInfo(@"logContentCardImpression with id %@", idString);
@@ -678,7 +663,7 @@ RCT_EXPORT_METHOD(logContentCardImpression:(NSString *)idString) {
   }
 }
 
-RCT_EXPORT_METHOD(processContentCardClickAction:(NSString *)idString) {
+- (void)processContentCardClickAction:(NSString *)idString {
   BRZContentCardRaw *cardToPerformAction = [self getContentCardById:idString];
   if (cardToPerformAction) {
       NSURL* url = cardToPerformAction.url;
@@ -694,78 +679,22 @@ RCT_EXPORT_METHOD(processContentCardClickAction:(NSString *)idString) {
     }
 }
 
-static NSMutableArray *RCTFormatContentCards(NSArray<BRZContentCardRaw *> *cards) {
-  NSMutableArray *mappedContentCards = [NSMutableArray arrayWithCapacity:[cards count]];
-  [cards enumerateObjectsUsingBlock:^(id card, NSUInteger idx, BOOL *stop) {
-    [mappedContentCards addObject:RCTFormatContentCard(card)];
-  }];
-  return mappedContentCards;
-}
-
-/// Custom decoding function to match the Content Card format expected by the JS layer.
-/// - Note: The output intentionally differs from the native `[card json]` method.
-static NSDictionary *RCTFormatContentCard(BRZContentCardRaw *card) {
-  NSMutableDictionary *formattedContentCardData = [NSMutableDictionary dictionary];
-
-  formattedContentCardData[@"id"] = card.identifier;
-  formattedContentCardData[@"created"] = @(card.createdAt);
-  formattedContentCardData[@"expiresAt"] = @(card.expiresAt);
-  formattedContentCardData[@"viewed"] = @(card.viewed);
-  formattedContentCardData[@"clicked"] = @(card.clicked);
-  formattedContentCardData[@"pinned"] = @(card.pinned);
-  formattedContentCardData[@"dismissed"] = @(card.removed);
-  formattedContentCardData[@"dismissible"] = @(card.dismissible);
-  formattedContentCardData[@"url"] = RCTNullIfNil(card.url ? card.url.absoluteString : nil);
-  formattedContentCardData[@"openURLInWebView"] = @(card.useWebView);
-  formattedContentCardData[@"isControl"] = @(NO);
-
-  formattedContentCardData[@"extras"] = card.extras ? RCTJSONClean(card.extras) : @{};
-
-  switch (card.type) {
-    case BRZContentCardRawTypeCaptionedImage:
-      formattedContentCardData[@"image"] = RCTNullIfNil(card.image ? card.image.absoluteString : nil);
-      formattedContentCardData[@"imageAspectRatio"] = @(card.imageAspectRatio);
-      formattedContentCardData[@"title"] = card.title;
-      formattedContentCardData[@"cardDescription"] = card.cardDescription;
-      formattedContentCardData[@"domain"] = RCTNullIfNil(card.domain);
-      formattedContentCardData[@"type"] = @"Captioned";
-      break;
-    case BRZContentCardRawTypeImageOnly:
-      formattedContentCardData[@"image"] = RCTNullIfNil(card.image ? card.image.absoluteString : nil);
-      formattedContentCardData[@"imageAspectRatio"] = @(card.imageAspectRatio);
-      formattedContentCardData[@"type"] = @"ImageOnly";
-      break;
-    case BRZContentCardRawTypeClassic:
-      formattedContentCardData[@"image"] = RCTNullIfNil(card.image ? card.image.absoluteString : nil);
-      formattedContentCardData[@"title"] = card.title;
-      formattedContentCardData[@"cardDescription"] = card.cardDescription;
-      formattedContentCardData[@"domain"] = RCTNullIfNil(card.domain);
-      formattedContentCardData[@"type"] = @"Classic";
-      break;
-    case BRZContentCardRawTypeControl:
-      formattedContentCardData[@"isControl"] = @(YES);
-      break;
-  }
-
-  return formattedContentCardData;
-}
-
 #pragma mark - Banner Cards
 
-RCT_EXPORT_METHOD(getBanner:(NSString *)placementId
+- (void)getBanner:(NSString *)placementId
                   resolve:(RCTPromiseResolveBlock)resolve
-                  reject:(RCTPromiseRejectBlock)reject) {
+                  reject:(RCTPromiseRejectBlock)reject {
   [braze.banners getBannerFor:placementId completion:^(BRZBanner * _Nullable banner) {
     if (!banner) {
       NSLog(@"No banner found for placementId: %@", placementId);
       resolve([NSNull null]);
       return;
     }
-    resolve(RCTFormatBanner(banner));
+    resolve([BrazeReactDataTranslator formatBanner:banner]);
   }];
 }
 
-RCT_EXPORT_METHOD(requestBannersRefresh:(NSArray *)placementIds) {
+- (void)requestBannersRefresh:(NSArray *)placementIds {
   [braze.banners requestBannersRefreshForPlacementIds:placementIds
                                            completion:^(NSDictionary<NSString *,BRZBanner *> * _Nullable banners, NSError * _Nullable error) {
     if (error) {
@@ -777,7 +706,7 @@ RCT_EXPORT_METHOD(requestBannersRefresh:(NSArray *)placementIds) {
   }];
 }
 
-RCT_EXPORT_METHOD(logBannerImpression:(NSString *)placementId) {
+- (void)logBannerImpression:(NSString *)placementId {
   [braze.banners getBannerFor:placementId completion:^(BRZBanner * _Nullable banner) {
     if (banner) {
       RCTLogInfo(@"logBannerImpression with placementId %@", placementId);
@@ -788,7 +717,7 @@ RCT_EXPORT_METHOD(logBannerImpression:(NSString *)placementId) {
   }];
 }
 
-RCT_EXPORT_METHOD(logBannerClick:(NSString *)placementId buttonId:(NSString *)buttonId) {
+- (void)logBannerClick:(NSString *)placementId buttonId:(NSString *)buttonId {
   [braze.banners getBannerFor:placementId completion:^(BRZBanner * _Nullable banner) {
     if (banner) {
       RCTLogInfo(@"logBannerClick with placementId %@, buttonId %@", placementId, buttonId);
@@ -799,7 +728,7 @@ RCT_EXPORT_METHOD(logBannerClick:(NSString *)placementId buttonId:(NSString *)bu
   }];
 }
 
-RCT_EXPORT_METHOD(dismissBanner:(NSString *)placementId) {
+- (void)dismissBanner:(NSString *)placementId {
   dispatch_async(dispatch_get_main_queue(), ^{
     [braze.banners getBannerFor:placementId completion:^(BRZBanner * _Nullable banner) {
       if (banner) {
@@ -812,60 +741,35 @@ RCT_EXPORT_METHOD(dismissBanner:(NSString *)placementId) {
   });
 }
 
-static NSArray *RCTFormatBanners(NSDictionary<NSString *, BRZBanner *> *banners) {
-  NSMutableArray *mappedBanners = [NSMutableArray arrayWithCapacity:[banners count]];
-  [banners.allValues enumerateObjectsUsingBlock:^(BRZBanner *banner,
-                                                  NSUInteger idx,
-                                                  BOOL *stop) {
-    [mappedBanners addObject:RCTFormatBanner(banner)];
-  }];
-  return mappedBanners;
-}
-
-static NSDictionary *RCTFormatBanner(BRZBanner *banner) {
-  NSMutableDictionary *formattedBannerData = [NSMutableDictionary dictionary];
-
-  formattedBannerData[@"trackingId"] = banner.trackingId;
-  formattedBannerData[@"placementId"] = banner.placementId;
-  formattedBannerData[@"stableKey"] = banner.stableKey;
-  formattedBannerData[@"isTestSend"] = @(banner.isTestSend);
-  formattedBannerData[@"isControl"] = @(banner.isControl);
-  formattedBannerData[@"html"] = banner.html;
-  formattedBannerData[@"expiresAt"] = @(banner.expiresAt);
-  formattedBannerData[@"properties"] = banner.properties ? banner.properties : @{};
-
-  return formattedBannerData;
-}
-
 #pragma mark - Other bindings
 
-RCT_EXPORT_METHOD(wipeData) {
+- (void)wipeData {
   [braze wipeData];
 }
 
-RCT_EXPORT_METHOD(disableSDK) {
+- (void)disableSDK {
   [braze setEnabled:NO];
 }
 
-RCT_EXPORT_METHOD(enableSDK) {
+- (void)enableSDK {
   [braze setEnabled:YES];
 }
 
-RCT_EXPORT_METHOD(requestLocationInitialization) {
+- (void)requestLocationInitialization {
   RCTLogInfo(@"Warning: This is an Android only feature.");
 }
 
-RCT_EXPORT_METHOD(requestGeofences:(double)latitude longitude:(double)longitude) {
+- (void)requestGeofences:(double)latitude longitude:(double)longitude {
   RCTLogInfo(@"braze requestGeofencesWithLongitude:latitude: with latitude %g and longitude %g", latitude, longitude);
   [braze requestGeofencesWithLatitude:latitude longitude:longitude];
 }
 
-RCT_EXPORT_METHOD(requestImmediateDataFlush) {
+- (void)requestImmediateDataFlush {
   RCTLogInfo(@"requestImmediateDataFlush called");
   [braze requestImmediateDataFlush];
 }
 
-RCT_EXPORT_METHOD(setLocationCustomAttribute:(NSString *)key latitude:(double)latitude longitude:(double)longitude callback:(RCTResponseSenderBlock)callback) {
+- (void)setLocationCustomAttribute:(NSString *)key latitude:(double)latitude longitude:(double)longitude callback:(RCTResponseSenderBlock)callback {
   RCTLogInfo(@"braze.user setLocationCustomAttribute:latitude:longitude:: =  %@", key);
   [braze.user setLocationCustomAttributeWithKey:key latitude:latitude longitude:longitude];
   [self reportResultWithCallback:callback
@@ -873,30 +777,17 @@ RCT_EXPORT_METHOD(setLocationCustomAttribute:(NSString *)key latitude:(double)la
                        andResult:@(YES)];
 }
 
-RCT_EXPORT_METHOD(requestContentCardsRefresh) {
+- (void)requestContentCardsRefresh {
   RCTLogInfo(@"requestContentCardsRefresh called");
   [braze.contentCards requestRefresh];
 }
 
 #pragma mark - SDK Authentication
 
-RCT_EXPORT_METHOD(setSdkAuthenticationSignature:(NSString *)signature)
+- (void)setSdkAuthenticationSignature:(NSString *)signature
 {
   RCTLogInfo(@"braze setSDKAuthenticationSignature with value: %@", signature);
   [braze setSDKAuthenticationSignature:signature];
-}
-
-- (void)braze:(Braze *)braze sdkAuthenticationFailedWithError:(BRZSDKAuthenticationError *)error {
-  if (!hasListeners) {
-    return;
-  }
-
-  NSMutableDictionary *errorJSON = [NSMutableDictionary dictionary];
-  errorJSON[@"error_code"] = @(error.code);
-  errorJSON[@"user_id"] = error.userId;
-  errorJSON[@"original_signature"] = error.signature;
-  errorJSON[@"reason"] = error.reason;
- [self sendEventWithName:kSdkAuthenticationErrorEvent body:errorJSON];
 }
 
 #pragma mark - Push Notifications
@@ -923,8 +814,8 @@ static void RCTRejectPushUnregistration(RCTPromiseRejectBlock reject,
   reject(code ?: domain, message, jsError);
 }
 
-RCT_EXPORT_METHOD(unregisterPush:(RCTPromiseResolveBlock)resolve
-                  reject:(RCTPromiseRejectBlock)reject) {
+- (void)unregisterPush:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject {
   RCTLogInfo(@"unregisterPush called");
   [BrazeReactPushLogout unregisterPush:braze
                             completion:^(NSError * _Nullable error) {
@@ -936,8 +827,8 @@ RCT_EXPORT_METHOD(unregisterPush:(RCTPromiseResolveBlock)resolve
   }];
 }
 
-RCT_EXPORT_METHOD(logout:(RCTPromiseResolveBlock)resolve
-                  reject:(RCTPromiseRejectBlock)reject) {
+- (void)logout:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject {
   RCTLogInfo(@"logout called");
   [BrazeReactPushLogout logout:braze
                     completion:^(NSError * _Nullable error) {
@@ -949,7 +840,7 @@ RCT_EXPORT_METHOD(logout:(RCTPromiseResolveBlock)resolve
   }];
 }
 
-RCT_EXPORT_METHOD(requestPushPermission:(NSDictionary *)permissions) {
+- (void)requestPushPermission:(NSDictionary *)permissions {
   UNAuthorizationOptions options = UNAuthorizationOptionNone;
   if ([permissions[@"alert"] isEqual:@(YES)]) {
     options |= UNAuthorizationOptionAlert;
@@ -977,22 +868,17 @@ RCT_EXPORT_METHOD(requestPushPermission:(NSDictionary *)permissions) {
 
 #pragma mark - In-App Messages
 
-RCT_EXPORT_METHOD(subscribeToInAppMessage:(BOOL)useBrazeUI
-                  callback:(RCTResponseSenderBlock)callback) {
-  if (![brazeUIHandler canSetDefaultInAppMessagePresenterDelegate:braze]) {
-    // A custom delegate is being used. Do nothing.
-    return;
-  }
-  brazeUIHandler.showInAppMessagesAutomaticallyInDefaultDelegate = useBrazeUI;
-  [brazeUIHandler useDefaultPresenterDelegate:braze];
+- (void)subscribeToInAppMessage:(BOOL)useBrazeUI
+                  callback:(RCTResponseSenderBlock)callback {
+  [self.eventSubscriptionHandler configureInAppMessageHandling:useBrazeUI];
 }
 
-RCT_EXPORT_METHOD(hideCurrentInAppMessage) {
+- (void)hideCurrentInAppMessage {
   RCTLogInfo(@"hideCurrentInAppMessage called");
-  [brazeUIHandler dismissInAppMessage:braze];
+  [self.uiHandler dismissInAppMessage:braze];
 }
 
-RCT_EXPORT_METHOD(logInAppMessageClicked:(NSString *)inAppMessageString) {
+- (void)logInAppMessageClicked:(NSString *)inAppMessageString {
   RCTLogInfo(@"logInAppMessageClicked called with value %@", inAppMessageString);
   BRZInAppMessageRaw *inAppMessage = [self getInAppMessageFromString:inAppMessageString braze:braze];
   if (inAppMessage) {
@@ -1000,7 +886,7 @@ RCT_EXPORT_METHOD(logInAppMessageClicked:(NSString *)inAppMessageString) {
   }
 }
 
-RCT_EXPORT_METHOD(logInAppMessageImpression:(NSString *)inAppMessageString) {
+- (void)logInAppMessageImpression:(NSString *)inAppMessageString {
   RCTLogInfo(@"logInAppMessageImpression called with value %@", inAppMessageString);
   BRZInAppMessageRaw *inAppMessage = [self getInAppMessageFromString:inAppMessageString braze:braze];
   if (inAppMessage) {
@@ -1008,7 +894,7 @@ RCT_EXPORT_METHOD(logInAppMessageImpression:(NSString *)inAppMessageString) {
   }
 }
 
-RCT_EXPORT_METHOD(performInAppMessageAction:(NSString *)inAppMessageString buttonId:(double)buttonId) {
+- (void)performInAppMessageAction:(NSString *)inAppMessageString buttonId:(double)buttonId {
   RCTLogInfo(@"performInAppMessageAction called with value %@", inAppMessageString);
   BRZInAppMessageRaw *inAppMessage = [self getInAppMessageFromString:inAppMessageString braze:braze];
   if (inAppMessage) {
@@ -1038,7 +924,7 @@ RCT_EXPORT_METHOD(performInAppMessageAction:(NSString *)inAppMessageString butto
   }
 }
 
-RCT_EXPORT_METHOD(logInAppMessageButtonClicked:(NSString *)inAppMessageString  buttonId:(double)buttonId) {
+- (void)logInAppMessageButtonClicked:(NSString *)inAppMessageString  buttonId:(double)buttonId {
   RCTLogInfo(@"logInAppMessageButtonClicked called with value %@", inAppMessageString);
 
   BRZInAppMessageRaw *inAppMessage = [self getInAppMessageFromString:inAppMessageString braze:braze];
@@ -1060,19 +946,19 @@ RCT_EXPORT_METHOD(logInAppMessageButtonClicked:(NSString *)inAppMessageString  b
 
 #pragma mark - Feature Flags
 
-RCT_EXPORT_METHOD(refreshFeatureFlags) {
+- (void)refreshFeatureFlags {
   RCTLogInfo(@"refreshFeatureFlags called");
   [braze.featureFlags requestRefresh];
 }
 
-RCT_EXPORT_METHOD(logFeatureFlagImpression:(NSString *)flagId) {
+- (void)logFeatureFlagImpression:(NSString *)flagId {
   RCTLogInfo(@"logFeatureFlagImpression called for ID %@", flagId);
   [braze.featureFlags logFeatureFlagImpressionWithId:flagId];
 }
 
-RCT_EXPORT_METHOD(getFeatureFlag:(NSString *)flagId
+- (void)getFeatureFlag:(NSString *)flagId
                   resolve:(RCTPromiseResolveBlock)resolve
-                   reject:(RCTPromiseRejectBlock)reject) {
+                   reject:(RCTPromiseRejectBlock)reject {
   RCTLogInfo(@"getFeatureFlag called for ID %@", flagId);
   BRZFeatureFlag *featureFlag = [braze.featureFlags featureFlagWithId:flagId];
   if (!featureFlag) {
@@ -1090,17 +976,16 @@ RCT_EXPORT_METHOD(getFeatureFlag:(NSString *)flagId
   }
 }
 
-RCT_EXPORT_METHOD(getAllFeatureFlags:(RCTPromiseResolveBlock)resolve
-                  reject:(RCTPromiseRejectBlock)reject) {
+- (void)getAllFeatureFlags:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject {
   RCTLogInfo(@"getAllFeatureFlags called");
-  NSArray<BRZFeatureFlag *> *mappedFeatureFlags = RCTFormatFeatureFlags(braze.featureFlags.featureFlags);
-  resolve(mappedFeatureFlags);
+  resolve([BrazeReactDataTranslator formatFeatureFlags:braze.featureFlags.featureFlags]);
 }
 
-RCT_EXPORT_METHOD(getFeatureFlagBooleanProperty:(NSString *)flagId
+- (void)getFeatureFlagBooleanProperty:(NSString *)flagId
                   key:(NSString *)key
               resolve:(RCTPromiseResolveBlock)resolve
-               reject:(RCTPromiseRejectBlock)reject) {
+               reject:(RCTPromiseRejectBlock)reject {
   RCTLogWarn(@"`getFeatureFlagBooleanProperty` is deprecated. Use `getBooleanProperty(key)` instead.");
   BRZFeatureFlag *featureFlag = [braze.featureFlags featureFlagWithId:flagId];
   NSNumber *boolProperty = [featureFlag boolPropertyForKey:key];
@@ -1108,10 +993,10 @@ RCT_EXPORT_METHOD(getFeatureFlagBooleanProperty:(NSString *)flagId
   resolve(boolProperty ? boolProperty : [NSNull null]);
 }
 
-RCT_EXPORT_METHOD(getFeatureFlagStringProperty:(NSString *)flagId
+- (void)getFeatureFlagStringProperty:(NSString *)flagId
                  key:(NSString *)key
              resolve:(RCTPromiseResolveBlock)resolve
-              reject:(RCTPromiseRejectBlock)reject) {
+              reject:(RCTPromiseRejectBlock)reject {
   RCTLogWarn(@"`getFeatureFlagStringProperty` is deprecated. Use `getStringProperty(key)` instead.");
   BRZFeatureFlag *featureFlag = [braze.featureFlags featureFlagWithId:flagId];
   NSString *stringProperty = [featureFlag stringPropertyForKey:key];
@@ -1119,10 +1004,10 @@ RCT_EXPORT_METHOD(getFeatureFlagStringProperty:(NSString *)flagId
   resolve(stringProperty ? stringProperty : [NSNull null]);
 }
 
-RCT_EXPORT_METHOD(getFeatureFlagNumberProperty:(NSString *)flagId
+- (void)getFeatureFlagNumberProperty:(NSString *)flagId
                   key:(NSString *)key
               resolve:(RCTPromiseResolveBlock)resolve
-               reject:(RCTPromiseRejectBlock)reject) {
+               reject:(RCTPromiseRejectBlock)reject {
   RCTLogWarn(@"`getFeatureFlagNumberProperty` is deprecated. Use `getNumberProperty(key)` instead.");
   BRZFeatureFlag *featureFlag = [braze.featureFlags featureFlagWithId:flagId];
   NSNumber *numberProperty = [featureFlag numberPropertyForKey:key];
@@ -1130,56 +1015,40 @@ RCT_EXPORT_METHOD(getFeatureFlagNumberProperty:(NSString *)flagId
   resolve(numberProperty ? numberProperty : [NSNull null]);
 }
 
-RCT_EXPORT_METHOD(getFeatureFlagJSONProperty:(NSString *)flagId
+- (void)getFeatureFlagJSONProperty:(NSString *)flagId
                                key:(NSString *)key
                            resolve:(RCTPromiseResolveBlock)resolve
-                            reject:(RCTPromiseRejectBlock)reject) {
+                            reject:(RCTPromiseRejectBlock)reject {
   RCTLogWarn(@"`getFeatureFlagJSONProperty` is deprecated. Use `getJSONProperty(key)` instead.");
   BRZFeatureFlag *featureFlag = [braze.featureFlags featureFlagWithId:flagId];
   NSDictionary *jsonProperty = RCTJSONClean([featureFlag jsonPropertyForKey:key]);
   resolve(jsonProperty ? jsonProperty : [NSNull null]);
 }
 
-RCT_EXPORT_METHOD(getFeatureFlagTimestampProperty:(NSString *)flagId
+- (void)getFeatureFlagTimestampProperty:(NSString *)flagId
                                key:(NSString *)key
                            resolve:(RCTPromiseResolveBlock)resolve
-                            reject:(RCTPromiseRejectBlock)reject) {
+                            reject:(RCTPromiseRejectBlock)reject {
   RCTLogWarn(@"`getFeatureFlagTimestampProperty` is deprecated. Use `getTimestampProperty(key)` instead.");
   BRZFeatureFlag *featureFlag = [braze.featureFlags featureFlagWithId:flagId];
   NSNumber *timestampProperty = [featureFlag timestampPropertyForKey:key];
   resolve(timestampProperty ? timestampProperty : [NSNull null]);
 }
 
-RCT_EXPORT_METHOD(getFeatureFlagImageProperty:(NSString *)flagId
+- (void)getFeatureFlagImageProperty:(NSString *)flagId
                                key:(NSString *)key
                            resolve:(RCTPromiseResolveBlock)resolve
-                            reject:(RCTPromiseRejectBlock)reject) {
+                            reject:(RCTPromiseRejectBlock)reject {
   RCTLogWarn(@"`getFeatureFlagImageProperty` is deprecated. Use `getImageProperty(key)` instead.");
   BRZFeatureFlag *featureFlag = [braze.featureFlags featureFlagWithId:flagId];
   NSString *imageProperty = [featureFlag imagePropertyForKey:key];
   resolve(imageProperty ? imageProperty : [NSNull null]);
 }
 
-static NSArray *RCTFormatFeatureFlags(NSArray<BRZFeatureFlag *> *featureFlags) {
-  NSMutableArray *mappedFeatureFlags = [NSMutableArray arrayWithCapacity:[featureFlags count]];
-  [featureFlags enumerateObjectsUsingBlock:^(BRZFeatureFlag *flag, NSUInteger idx, BOOL *stop) {
-    NSError* error = nil;
-    id flagJSON = [NSJSONSerialization JSONObjectWithData:[flag json]
-                                                  options:NSJSONReadingMutableContainers
-                                                    error:&error];
-    if (error) {
-      RCTLogInfo(@"Unable to parse Feature Flag: %@, error: %@. Skipping.", flag, error);
-    } else {
-      [mappedFeatureFlags addObject:flagJSON];
-    }
-  }];
-  return mappedFeatureFlags;
-}
-
 #pragma mark - Privacy Tracking
 
-RCT_EXPORT_METHOD(setAdTrackingEnabled:(BOOL)adTrackingEnabled
-                  googleAdvertisingId:(NSString *)googleAdvertisingId) {
+- (void)setAdTrackingEnabled:(BOOL)adTrackingEnabled
+                  googleAdvertisingId:(NSString *)googleAdvertisingId {
   // Ignore `googleAdvertisingId` - relevant only for Android.
   if (adTrackingEnabled) {
     RCTLogInfo(@"Ad tracking enabled");
@@ -1189,17 +1058,17 @@ RCT_EXPORT_METHOD(setAdTrackingEnabled:(BOOL)adTrackingEnabled
   [braze setAdTrackingEnabled:adTrackingEnabled];
 }
 
-RCT_EXPORT_METHOD(setIdentifierForAdvertiser:(NSString *)identifierForAdvertiser) {
+- (void)setIdentifierForAdvertiser:(NSString *)identifierForAdvertiser {
   RCTLogInfo(@"setIdentifierForAdvertiser called with value: %@", identifierForAdvertiser);
   [braze setIdentifierForAdvertiser:identifierForAdvertiser];
 }
 
-RCT_EXPORT_METHOD(setIdentifierForVendor:(NSString *)identifierForVendor) {
+- (void)setIdentifierForVendor:(NSString *)identifierForVendor {
   RCTLogInfo(@"setIdentifierForVendor called with value: %@", identifierForVendor);
   [braze setIdentifierForVendor:identifierForVendor];
 }
 
-RCT_EXPORT_METHOD(updateTrackingPropertyAllowList:(NSDictionary *)allowList) {
+- (void)updateTrackingPropertyAllowList:(NSDictionary *)allowList {
   NSArray<NSString *> *adding = allowList[@"adding"];
   NSArray<NSString *> *removing = allowList[@"removing"];
   NSArray<NSString *> *addingCustomEvents = allowList[@"addingCustomEvents"];
@@ -1286,10 +1155,8 @@ static BRZTrackingProperty *convertTrackingProperty(NSString *propertyString) {
   }
 }
 
-#ifdef RCT_NEW_ARCH_ENABLED
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:(const facebook::react::ObjCTurboModule::InitParams &)params {
   return std::make_shared<facebook::react::NativeBrazeReactModuleSpecJSI>(params);
 }
-#endif
 
 @end

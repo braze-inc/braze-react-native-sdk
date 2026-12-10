@@ -25,13 +25,13 @@ def safeExtGet(prop, fallback) {
   rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
 }
 
-def isNewArchitectureEnabled() {
-  return project.hasProperty("newArchEnabled") && project.newArchEnabled == "true"
-}
+// React Native 0.82 is the first version that always runs the New Architecture, which is the only
+// architecture this SDK supports. Fail the build early on anything older.
+apply from: file('react-native-version.gradle')
+def reactNativeVersion = findBrazeReactNativeVersion(rootDir)
+requireBrazeSupportedReactNativeVersion(reactNativeVersion)
 
-if (isNewArchitectureEnabled()) {
-  apply plugin: 'com.facebook.react'
-}
+apply plugin: 'com.facebook.react'
 
 def shouldImportBrazeLocationLibrary() {
   return project.hasProperty("importBrazeLocationLibrary") && project.importBrazeLocationLibrary == "true"
@@ -39,41 +39,13 @@ def shouldImportBrazeLocationLibrary() {
 
 android {
   compileSdk safeExtGet('compileSdkVersion', 36)
-  def agpVersion = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION
-  if (agpVersion.tokenize('.')[0].toInteger() >= 7) {
-    namespace "com.braze.reactbridge"
-    buildFeatures {
-      buildConfig true
-    }
-  }
+  namespace "com.braze.reactbridge"
 
   defaultConfig {
-    minSdkVersion safeExtGet('minSdkVersion', 21)
+    minSdkVersion safeExtGet('minSdkVersion', 24)
     targetSdkVersion safeExtGet('targetSdkVersion', 36)
-    buildConfigField("boolean", "IS_NEW_ARCHITECTURE_ENABLED", isNewArchitectureEnabled().toString())
     versionCode 1
     versionName '1.0'
-  }
-
-  sourceSets {
-    main {
-      if (isNewArchitectureEnabled()) {
-        if (shouldApplyKotlinPlugin()) {
-          java.srcDirs += ['src/newarch']
-        } else {
-          // Built-in Kotlin does not compile .kt files added via java.srcDirs.
-          kotlin.srcDirs += ['src/newarch']
-        }
-        res.srcDirs += ['src/newarch/res']
-      } else {
-        if (shouldApplyKotlinPlugin()) {
-          java.srcDirs += ['src/oldarch']
-        } else {
-          kotlin.srcDirs += ['src/oldarch']
-        }
-        res.srcDirs += ['src/oldarch/res']
-      }
-    }
   }
 
   // android.kotlinOptions is only available when kotlin-android is applied.
@@ -95,9 +67,9 @@ if (!shouldApplyKotlinPlugin()) {
 }
 
 dependencies {
-  api 'com.facebook.react:react-native:+'
+  api 'com.facebook.react:react-android:+'
 
-  def wrapper_braze_sdk_version = "44.0.0"
+  def wrapper_braze_sdk_version = "45.1.1"
   api "com.braze:android-sdk-ui:${wrapper_braze_sdk_version}"
 
   if (shouldImportBrazeLocationLibrary()) {

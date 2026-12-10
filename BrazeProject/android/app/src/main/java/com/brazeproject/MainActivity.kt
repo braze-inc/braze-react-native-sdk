@@ -8,8 +8,6 @@ import com.braze.reactbridge.BrazeReactUtils
 import com.braze.support.BrazeLogger.getBrazeLogTag
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
-import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.concurrentReactEnabled
-import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
 
 class MainActivity : ReactActivity() {
@@ -38,17 +36,8 @@ class MainActivity : ReactActivity() {
      */
     override fun getMainComponentName(): String  = "BrazeProject"
 
-    /**
-     * Returns the instance of the [ReactActivityDelegate]. Here we use a util class [ ] which allows
-     * you to easily enable Fabric and Concurrent React (aka React 18) with two boolean flags.
-     */
-    override fun createReactActivityDelegate(): ReactActivityDelegate {
-        return DefaultReactActivityDelegate(
-            activity = this,
-            mainComponentName = mainComponentName,
-            fabricEnabled = fabricEnabled,
-        )
-    }
+    override fun createReactActivityDelegate(): ReactActivityDelegate =
+        DefaultReactActivityDelegate(this, mainComponentName)
 
     companion object {
         private val TAG = getBrazeLogTag(MainActivity::class.java)

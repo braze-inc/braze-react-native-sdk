@@ -1,3 +1,40 @@
+## 25.0.0
+
+##### Breaking
+- Raises the minimum supported React Native version to 0.82.
+- Removes support for React Native's Legacy Architecture. The New Architecture is required.
+- Raises the minimum host app deployment targets to iOS 15.1 and Android API 24, above the deployment floors of the pinned native Braze SDKs.
+- The iOS podspec now imports the Braze Swift SDK through Swift Package Manager instead of the `BrazeKit`, `BrazeLocation`, and `BrazeUI` CocoaPods.
+  - The Braze React Native package is still imported via CocoaPods. Only the underlying Braze Swift SDK dependencies are affected.
+  - Extension targets such as `BrazeNotificationService` and `BrazePushStory` must add the `braze-swift-sdk` package in Xcode instead of using CocoaPods, with a version in the same minor range as the pod.
+- Changes the `SDKAuthenticationErrorType` `error_code` type from `string` to `number`, matching the type on both native SDKs.
+- The fields `user_id`, `original_signature`, and `reason` on `SDKAuthenticationErrorType` are now optional.
+  - Android now omits these fields when the SDK has no value instead of sending `null`, matching iOS.
+  - JavaScript code that compares these fields to `null` must also handle `undefined`.
+- Removes the `error_reason` field from the Android SDK authentication error event payload in favor of `reason`, matching `SDKAuthenticationErrorType` and iOS.
+- Removes the untyped `addListener(event: string)` overload from the TypeScript definitions.
+- `Braze.addListener()` and `Braze.subscribeToInAppMessage()` now return `BrazeEventSubscription` instead of `EmitterSubscription`.
+- The iOS `BrazeReactBridge` class now inherits from `NSObject` instead of `RCTEventEmitter`.
+- Updates the native iOS bridge [from Braze Swift SDK 19.1.0 to 20.0.0](https://github.com/braze-inc/braze-swift-sdk/compare/19.1.0...20.0.0#diff-06572a96a58dc510037d5efa622f9bec8519bc1beab13c9f251e97e657a9d4ed).
+  - Removes the deprecated `BrazeKitCompat` and `BrazeUICompat` libraries from the Braze Swift SDK.
+  - The Braze Swift SDK no longer includes `SDWebImage`. To keep GIF support, add `SDWebImage` (or another GIF library) to your app and set a `GIFViewProvider`.
+  - `changeUser(userId:)` now rejects user IDs longer than 987 bytes instead of truncating them.
+- Updates the native Android SDK version bindings [from Braze Android SDK 44.0.0 to 45.1.1](https://github.com/braze-inc/braze-android-sdk/compare/v44.0.0...v45.1.1#diff-06572a96a58dc510037d5efa622f9bec8519bc1beab13c9f251e97e657a9d4ed).
+  - The Braze Android SDK is now built with Kotlin 2.4. Host apps must compile with Kotlin 2.3 or later.
+  - `changeUser()` now rejects user IDs longer than 987 bytes, down from 997 bytes.
+
+##### Fixed
+- Fixes an Android issue where `Braze.getCachedContentCards()` did not read from the native Content Cards cache
+  - Android `Braze.getCachedContentCards()` now returns the native cache, matching iOS.
+- Fixes the Android SDK authentication error event payload to include the `reason` field.
+- Fixes iOS in-app message cleanup so it preserves a presenter delegate owned by another handler.
+- Fixes iOS in-app message dismissal when the configured presenter does not support dismissal.
+
+##### Added
+- Adds Swift Package Manager support for iOS on React Native 0.88 and later.
+  - The package now ships a `Package.swift` alongside the podspec. Both install methods use the same sources and the same Braze Swift SDK version.
+  - `import braze_react_native_sdk` works in both install methods and exposes `BrazeReactInitializer` and `BrazeReactUtils`.
+
 ## 24.0.1
 
 ##### Fixed
