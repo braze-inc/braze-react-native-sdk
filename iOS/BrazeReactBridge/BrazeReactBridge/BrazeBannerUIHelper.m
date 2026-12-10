@@ -1,6 +1,5 @@
 #import "BrazeBannerUIHelper.h"
 #import "BrazeReactUtils.h"
-#import <React/RCTUIManager.h>
 
 @import BrazeKit;
 @import BrazeUI;

@@ -1,19 +1,17 @@
 #import "BrazeBannerView.h"
 #import "BrazeBannerUIHelper.h"
 
-#ifdef RCT_NEW_ARCH_ENABLED
 #import <react/renderer/components/BrazeReactModuleSpec/ComponentDescriptors.h>
 #import <react/renderer/components/BrazeReactModuleSpec/EventEmitters.h>
 #import <react/renderer/components/BrazeReactModuleSpec/Props.h>
 #import <react/renderer/components/BrazeReactModuleSpec/RCTComponentViewHelpers.h>
 
-#import "RCTFabricComponentsPlugins.h"
+#import <React/RCTFabricComponentsPlugins.h>
 
 using namespace facebook::react;
 
 @interface BrazeBannerView () <RCTBrazeBannerViewViewProtocol>
 @end
-#endif
 
 @implementation BrazeBannerView {
   BrazeBannerUIHelper *_uiHelper;
@@ -26,22 +24,17 @@ static BOOL RCTShouldSendBannerDismissEvent(NSString *placementId, NSString *sta
 /// Default initializer triggered by the `RCTComponentViewFactory` when used as a Fabric Component.
 - (instancetype)initWithFrame:(CGRect)frame {
   if (self = [super initWithFrame:frame]) {
-    if (!_uiHelper) {
-      _uiHelper = [BrazeBannerUIHelper new];
-    }
+    _uiHelper = [BrazeBannerUIHelper new];
 
-    #ifdef RCT_NEW_ARCH_ENABLED
     static const auto defaultProps = std::make_shared<const BrazeBannerViewProps>();
     _props = defaultProps;
-    #endif
   }
   return self;
 }
 
-#pragma mark - RCT Property Lifecycle Methods
-// These methods are automatically interpreted and called by React Native when the properties are set from JavaScript.
+#pragma mark - Props
 
-- (void)setPlacementId:(NSString *)placementId {
+- (void)applyPlacementId:(NSString *)placementId {
   __weak BrazeBannerView *weakSelf = self;
 
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -58,35 +51,13 @@ static BOOL RCTShouldSendBannerDismissEvent(NSString *placementId, NSString *sta
   });
 }
 
-- (void)setOnHeightChanged:(RCTBubblingEventBlock)onHeightChanged {
-  _uiHelper.onHeightChanged = ^(double value) {
-    onHeightChanged(@{@"height": @(value)});
-  };
-}
-
-- (void)setOnBannerDismiss:(RCTBubblingEventBlock)onBannerDismiss {
-  _uiHelper.onDismiss = ^(NSString *placementId, NSString *stableKey, NSString *trackingId) {
-    if (!RCTShouldSendBannerDismissEvent(placementId, stableKey, trackingId)) {
-      return;
-    }
-
-    onBannerDismiss(@{
-      @"placementId": placementId ?: @"",
-      @"stableKey": stableKey ?: @"",
-      @"trackingId": trackingId ?: @""
-    });
-  };
-}
-
-#ifdef RCT_NEW_ARCH_ENABLED
 - (void)prepareForRecycle {
   [super prepareForRecycle];
   _uiHelper.onHeightChanged = nil;
   _uiHelper.onDismiss = nil;
 }
 
-/// This method is the Fabric equivalent of the setter methods above.
-/// Instead of automatically invoking those methods, React Native passes properties to the Fabric view via this method.
+/// React Native passes properties to the Fabric view via this method.
 - (void)updateProps:(Props::Shared const &)props
            oldProps:(Props::Shared const &)oldProps {
   const auto &oldViewProps = *std::static_pointer_cast<BrazeBannerViewProps const>(_props);
@@ -94,8 +65,8 @@ static BOOL RCTShouldSendBannerDismissEvent(NSString *placementId, NSString *sta
 
   if (oldViewProps.placementId != newViewProps.placementId) {
     NSString *placementIdString = [[NSString alloc] initWithCString:newViewProps.placementId.c_str()
-                                                           encoding:NSASCIIStringEncoding];
-    [self setPlacementId:placementIdString];
+                                                           encoding:NSUTF8StringEncoding];
+    [self applyPlacementId:placementIdString];
   }
 
   if (!_uiHelper.onHeightChanged) {
@@ -152,6 +123,5 @@ Class<RCTComponentViewProtocol> BrazeBannerViewCls(void)
 {
   return BrazeBannerView.class;
 }
-#endif
 
 @end

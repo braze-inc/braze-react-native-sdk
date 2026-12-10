@@ -1,5 +1,5 @@
 import { ComponentType } from 'react';
-import { EmitterSubscription, StyleProp, ViewStyle } from 'react-native';
+import { StyleProp, ViewStyle } from 'react-native';
 import { CampaignProperties } from './models/campaign-properties';
 import { FeatureFlag } from './models/feature-flag';
 import { Banner } from './models/banner';
@@ -11,6 +11,11 @@ import { Banner } from './models/banner';
  *
  * On subsequent calls, tears down the current instance and reinitializes
  * with the same configuration, supporting mid-session API key changes.
+ * On Android, a call with the API key and endpoint that the SDK already runs
+ * with does nothing.
+ *
+ * Call this before any other Braze method. On iOS, other Braze methods that
+ * run before initialization are ignored.
  *
  * @param {string} apiKey - The Braze API key.
  * @param {string} endpoint - The Braze SDK endpoint.
@@ -831,7 +836,7 @@ export function setLocationCustomAttribute(
 export function subscribeToInAppMessage(
   useBrazeUI: boolean,
   callback?: (event: InAppMessageEvent) => void | null
-): EmitterSubscription | undefined;
+): BrazeEventSubscription | undefined;
 
 /**
  * Dismisses the currently displayed in app message.
@@ -891,14 +896,6 @@ type PermissionOptions = 'alert' | 'badge' | 'sound' | 'provisional';
  */
 export function requestPushPermission(
   permissionOptions?: Record<PermissionOptions, boolean> | null
-): void;
-
-/**
- * Notifies the bridge of a listener being added.
- * @param {Events} event - Describes the event being added.
- */
-export function addListener(
-  event: string
 ): void;
 
 /** 
@@ -1349,16 +1346,16 @@ export const NotificationSubscriptionTypes: NotificationSubscriptionType;
  */
 export interface SDKAuthenticationErrorType {
   /** Error code describing the cause of the signature authentication failure. */
-  error_code: string;
+  error_code: number;
 
-  /** The External User ID on the failed request. */
-  user_id: string;
+  /** The External User ID on the failed request. Omitted when unavailable. */
+  user_id?: string;
 
-  /** The original SDK authentication signature. */
-  original_signature: string;
+  /** The original SDK authentication signature. Omitted when unavailable. */
+  original_signature?: string;
 
-  /** Human-readable cause of the signature authentication failure. */
-  reason: string;
+  /** Human-readable cause of the signature authentication failure. Omitted when unavailable. */
+  reason?: string;
 }
 
 /**
@@ -1458,18 +1455,23 @@ interface BrazeEvent {
 }
 export const Events: BrazeEvent;
 
+/** The subscription returned by `addListener` and `subscribeToInAppMessage`. Call `remove()` to stop listening. */
+export interface BrazeEventSubscription {
+  remove(): void;
+}
+
 /** Callback passes an object with the `cards` as of the latest refresh. */
-export function addListener(event: "contentCardsUpdated", callback: (update: ContentCardsUpdatedEvent) => void): EmitterSubscription;
+export function addListener(event: "contentCardsUpdated", callback: (update: ContentCardsUpdatedEvent) => void): BrazeEventSubscription;
 /** Callback passes an object with the `banners` as of the latest refresh. */
-export function addListener(event: "bannerCardsUpdated", callback: (update: BannerCardsUpdatedEvent) => void): EmitterSubscription;
+export function addListener(event: "bannerCardsUpdated", callback: (update: BannerCardsUpdatedEvent) => void): BrazeEventSubscription;
 /** Callback passes an object containing "error_code", "user_id", "original_signature", and "reason". */
-export function addListener(event: "sdkAuthenticationError", callback: (sdkAuthenticationError: SDKAuthenticationErrorType) => void): EmitterSubscription;
+export function addListener(event: "sdkAuthenticationError", callback: (sdkAuthenticationError: SDKAuthenticationErrorType) => void): BrazeEventSubscription;
 /** Callback passes the BrazeInAppMessage object. */
-export function addListener(event: "inAppMessageReceived", callback: (inAppMessage: InAppMessageEvent) => void): EmitterSubscription;
+export function addListener(event: "inAppMessageReceived", callback: (inAppMessage: InAppMessageEvent) => void): BrazeEventSubscription;
 /** Callback passes the Feature Flags array. */
-export function addListener(event: "featureFlagsUpdated", callback: (flags: FeatureFlag[]) => void): EmitterSubscription;
+export function addListener(event: "featureFlagsUpdated", callback: (flags: FeatureFlag[]) => void): BrazeEventSubscription;
 /** Only supported on Android. */
-export function addListener(event: "pushNotificationEvent", callback: (notification: PushNotificationEvent) => void): EmitterSubscription;
+export function addListener(event: "pushNotificationEvent", callback: (notification: PushNotificationEvent) => void): BrazeEventSubscription;
 
 type Callback<T> = (error?: object, result?: T) => void;
 

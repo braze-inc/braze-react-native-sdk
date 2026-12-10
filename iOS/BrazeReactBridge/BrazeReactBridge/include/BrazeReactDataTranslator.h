@@ -12,6 +12,11 @@ NS_ASSUME_NONNULL_BEGIN
  */
 + (nullable NSDictionary *)formatInAppMessage:(nullable BRZInAppMessageRaw *)message;
 
++ (NSArray<NSDictionary<NSString *, id> *> *)formatContentCards:(nullable NSArray *)cards;
++ (NSDictionary<NSString *, id> *)formatBanner:(id)banner;
++ (NSArray<NSDictionary<NSString *, id> *> *)formatFeatureFlags:(nullable NSArray *)featureFlags;
++ (NSDictionary<NSString *, id> *)formatPushNotification:(id)payload;
+
 /**
  * Formats the push notification payload into a JavaScript-readable object.
  * @param payload The push notification payload to format

@@ -1,5 +1,5 @@
 
-import type { TurboModule } from 'react-native/Libraries/TurboModule/RCTExport';
+import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
 import type { FeatureFlag, ContentCard, Banner } from '../index';
 
@@ -197,11 +197,15 @@ export interface Spec extends TurboModule {
   setIdentifierForVendor(identifierForVendor: string): void;
   updateTrackingPropertyAllowList(allowList: Object): void;
   initialize(apiKey: string, endpoint: string): void;
+  startObserving(eventType: string): void;
+  stopObserving(eventType: string): void;
 
-  // NativeEventEmitter methods for the New Architecture.
-  // The implementations are handled implicitly by React Native.
-  addListener: (eventType: string) => void;
-  removeListeners: (count: number) => void;
+  readonly onContentCardsUpdated: CodegenTypes.EventEmitter<Object>;
+  readonly onBannerCardsUpdated: CodegenTypes.EventEmitter<Object>;
+  readonly onSdkAuthenticationError: CodegenTypes.EventEmitter<Object>;
+  readonly onInAppMessageReceived: CodegenTypes.EventEmitter<Object>;
+  readonly onPushNotificationEvent: CodegenTypes.EventEmitter<Object>;
+  readonly onFeatureFlagsUpdated: CodegenTypes.EventEmitter<FeatureFlag[]>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('BrazeReactBridge');

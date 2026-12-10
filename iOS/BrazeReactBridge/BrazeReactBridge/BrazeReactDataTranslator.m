@@ -1,5 +1,6 @@
 #import "BrazeReactDataTranslator.h"
 #import <React/RCTLog.h>
+#import <React/RCTUtils.h>
 
 /* Special keys when formatting the payloads from the native SDK */
 static NSDictionary *InAppMessageSpecialCases(void) {
@@ -66,7 +67,116 @@ static NSDictionary *InAppMessageSpecialCases(void) {
   return formattedData;
 }
 
+#pragma mark - Content Cards
+
++ (NSArray<NSDictionary<NSString *, id> *> *)formatContentCards:(NSArray *)cards {
+  if (!cards) {
+    return @[];
+  }
+  NSMutableArray<NSDictionary<NSString *, id> *> *mappedContentCards =
+      [NSMutableArray arrayWithCapacity:cards.count];
+  for (BRZContentCardRaw *card in cards) {
+    [mappedContentCards addObject:[self formatContentCard:card]];
+  }
+  return mappedContentCards;
+}
+
+/// Custom decoding function to match the Content Card format expected by the JS layer.
+/// - Note: The output intentionally differs from the native `[card json]` method.
++ (NSDictionary<NSString *, id> *)formatContentCard:(BRZContentCardRaw *)card {
+  NSMutableDictionary<NSString *, id> *formattedContentCardData = [NSMutableDictionary dictionary];
+
+  formattedContentCardData[@"id"] = card.identifier;
+  formattedContentCardData[@"created"] = @(card.createdAt);
+  formattedContentCardData[@"expiresAt"] = @(card.expiresAt);
+  formattedContentCardData[@"viewed"] = @(card.viewed);
+  formattedContentCardData[@"clicked"] = @(card.clicked);
+  formattedContentCardData[@"pinned"] = @(card.pinned);
+  formattedContentCardData[@"dismissed"] = @(card.removed);
+  formattedContentCardData[@"dismissible"] = @(card.dismissible);
+  formattedContentCardData[@"url"] = RCTNullIfNil(card.url ? card.url.absoluteString : nil);
+  formattedContentCardData[@"openURLInWebView"] = @(card.useWebView);
+  formattedContentCardData[@"isControl"] = @(NO);
+  formattedContentCardData[@"extras"] = card.extras ? RCTJSONClean(card.extras) : @{};
+
+  switch (card.type) {
+    case BRZContentCardRawTypeCaptionedImage:
+      formattedContentCardData[@"image"] = RCTNullIfNil(card.image ? card.image.absoluteString : nil);
+      formattedContentCardData[@"imageAspectRatio"] = @(card.imageAspectRatio);
+      formattedContentCardData[@"title"] = card.title;
+      formattedContentCardData[@"cardDescription"] = card.cardDescription;
+      formattedContentCardData[@"domain"] = RCTNullIfNil(card.domain);
+      formattedContentCardData[@"type"] = @"Captioned";
+      break;
+    case BRZContentCardRawTypeImageOnly:
+      formattedContentCardData[@"image"] = RCTNullIfNil(card.image ? card.image.absoluteString : nil);
+      formattedContentCardData[@"imageAspectRatio"] = @(card.imageAspectRatio);
+      formattedContentCardData[@"type"] = @"ImageOnly";
+      break;
+    case BRZContentCardRawTypeClassic:
+      formattedContentCardData[@"image"] = RCTNullIfNil(card.image ? card.image.absoluteString : nil);
+      formattedContentCardData[@"title"] = card.title;
+      formattedContentCardData[@"cardDescription"] = card.cardDescription;
+      formattedContentCardData[@"domain"] = RCTNullIfNil(card.domain);
+      formattedContentCardData[@"type"] = @"Classic";
+      break;
+    case BRZContentCardRawTypeControl:
+      formattedContentCardData[@"isControl"] = @(YES);
+      break;
+  }
+
+  return formattedContentCardData;
+}
+
+#pragma mark - Banners
+
++ (NSDictionary<NSString *, id> *)formatBanner:(id)rawBanner {
+  BRZBanner *banner = rawBanner;
+  NSMutableDictionary<NSString *, id> *formattedBannerData = [NSMutableDictionary dictionary];
+
+  formattedBannerData[@"trackingId"] = banner.trackingId;
+  formattedBannerData[@"placementId"] = banner.placementId;
+  formattedBannerData[@"stableKey"] = banner.stableKey;
+  formattedBannerData[@"isTestSend"] = @(banner.isTestSend);
+  formattedBannerData[@"isControl"] = @(banner.isControl);
+  formattedBannerData[@"html"] = banner.html;
+  formattedBannerData[@"expiresAt"] = @(banner.expiresAt);
+  formattedBannerData[@"properties"] = banner.properties ?: @{};
+
+  return formattedBannerData;
+}
+
+#pragma mark - Feature Flags
+
++ (NSArray<NSDictionary<NSString *, id> *> *)formatFeatureFlags:(NSArray *)featureFlags {
+  if (!featureFlags) {
+    return @[];
+  }
+  NSMutableArray<NSDictionary<NSString *, id> *> *mappedFeatureFlags =
+      [NSMutableArray arrayWithCapacity:featureFlags.count];
+  for (BRZFeatureFlag *flag in featureFlags) {
+    NSData *flagData = [flag json];
+    if (!flagData) {
+      continue;
+    }
+    NSError *error = nil;
+    id flagJSON = [NSJSONSerialization JSONObjectWithData:flagData
+                                                  options:NSJSONReadingMutableContainers
+                                                    error:&error];
+    if (error || ![flagJSON isKindOfClass:[NSDictionary class]]) {
+      RCTLogInfo(@"Unable to parse Feature Flag: %@, error: %@. Skipping.", flag, error);
+    } else {
+      [mappedFeatureFlags addObject:flagJSON];
+    }
+  }
+  return mappedFeatureFlags;
+}
+
 #pragma mark - Push notifications
+
++ (NSDictionary<NSString *, id> *)formatPushNotification:(id)payload {
+  return [self formatPushPayload:payload withUrlOverride:nil];
+}
 
 + (NSDictionary *)formatPushPayload:(BRZNotificationsPayload *)payload withUrlOverride:(NSString *)urlOverride {
   NSMutableDictionary *eventData = [NSMutableDictionary dictionary];

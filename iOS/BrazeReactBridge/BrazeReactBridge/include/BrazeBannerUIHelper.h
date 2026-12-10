@@ -1,6 +1,5 @@
 #import <BrazeKit/BrazeKit-Swift.h>
-#import <React/RCTBridge.h>
-#import <React/RCTComponent.h>
+#import <UIKit/UIKit.h>
 
 /**
  * Braze Banner UI helper class for interacting directly with BrazeUI.

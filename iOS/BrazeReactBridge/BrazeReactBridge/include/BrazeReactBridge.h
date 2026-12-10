@@ -1,15 +1,10 @@
 #import <Foundation/Foundation.h>
-#import <React/RCTEventEmitter.h>
 
 #import <BrazeKit/BrazeKit-Swift.h>
 
-#ifdef RCT_NEW_ARCH_ENABLED
-#import <BrazeReactModuleSpec/BrazeReactModuleSpec.h>
-@interface BrazeReactBridge: RCTEventEmitter <NativeBrazeReactModuleSpec>
-#else
-#import <React/RCTBridgeModule.h>
-@interface BrazeReactBridge: RCTEventEmitter <RCTBridgeModule>
-#endif
+// The TurboModule spec conformance is declared in `BrazeReactBridge.mm`. The generated spec header is
+// Objective-C++ only, so importing it here would break Swift and Objective-C importers of this header.
+@interface BrazeReactBridge: NSObject
 
 /// Intializes the Braze instance based on a configuration. This same instance is also used by the Braze bridge.
 /// - Parameters:

@@ -1,11 +1,16 @@
 import BrazeKit
 
+#if canImport(BrazeReactBridgeObjC)
+@_exported import BrazeReactBridgeObjC
+#endif
+
 /// Configures the Braze SDK for delayed initialization in React Native.
 ///
 /// Call ``configure(_:postInitialization:)`` in your `AppDelegate` before
 /// React Native starts. The stored closures are applied later when the
 /// JavaScript layer calls `Braze.initialize(apiKey, endpoint)`.
 @objcMembers
+@objc(BrazeReactInitializer)
 public class BrazeReactInitializer: NSObject {
 
   // The closures live in a private type so the module does not serialize them as public
