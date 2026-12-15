@@ -6,8 +6,53 @@
 # React Native versions before 0.87 also create the Swift package objects with generated IDs that can match IDs
 # already in the Pods project, such as the project root object. That overwrites the existing object and Xcode then
 # reports the Pods project as damaged. This file makes those IDs unique where React Native does not.
+#
+# When this pod has its own build directory, such as with `use_frameworks!`, Xcode writes the signature files of
+# the BrazeKit and BrazeLocation xcframeworks to both that directory and the app's. Archiving copies them all to
+# the "Signatures" directory of the archive and fails on the second copy, because the file already exists. This
+# file adds a build phase to the app that removes the app's copy.
 module BrazeReactNativeSDKSPM
   POD_NAME = 'braze-react-native-sdk'.freeze
+  SIGNATURE_PHASE_NAME = '[Braze] Remove duplicate xcframework signature files'.freeze
+
+  # Only removes the files that the pod's build directory also has. Without that directory, the pod is built
+  # into the app's build directory, which then has the only copy.
+  def self.signature_phase_script(pod)
+    <<~SCRIPT
+      for signature in "${PODS_CONFIGURATION_BUILD_DIR}/#{pod.label}/"*.signature; do
+        if [ -f "$signature" ]; then
+          rm -f "${CONFIGURATION_BUILD_DIR}/$(basename "$signature")"
+        fi
+      done
+    SCRIPT
+  end
+
+  def self.add_signature_phase(target, script)
+    phase = target.shell_script_build_phases.find { |candidate| candidate.name == SIGNATURE_PHASE_NAME }
+    return false if phase && phase.shell_script == script
+
+    phase ||= target.new_shell_script_build_phase(SIGNATURE_PHASE_NAME)
+    phase.shell_script = script
+    # The phase has no outputs to declare. This stops Xcode from warning that it runs on every build.
+    phase.always_out_of_date = '1' if phase.respond_to?(:always_out_of_date=)
+    true
+  end
+
+  module SPMManagerSignatures
+    def apply_on_post_install(installer)
+      super
+
+      installer.aggregate_targets.each do |aggregate_target|
+        pod = aggregate_target.pod_targets.find { |candidate| candidate.pod_name == BrazeReactNativeSDKSPM::POD_NAME }
+        next unless pod
+
+        script = BrazeReactNativeSDKSPM.signature_phase_script(pod)
+        apps = aggregate_target.user_targets.select { |target| target.symbol_type == :application }
+        changed = apps.map { |app| BrazeReactNativeSDKSPM.add_signature_phase(app, script) }.any?
+        aggregate_target.user_project.save if changed
+      end
+    end
+  end
 
   module UniqueUUIDs
     def generate_uuid
@@ -75,4 +120,10 @@ if defined?(::SPMManager) &&
    !::SPMManager.private_method_defined?(:new_object) &&
    !::SPMManager.ancestors.include?(BrazeReactNativeSDKSPM::SPMManagerUniqueUUIDs)
   ::SPMManager.prepend(BrazeReactNativeSDKSPM::SPMManagerUniqueUUIDs)
+end
+
+if defined?(::SPMManager) &&
+   ::SPMManager.method_defined?(:apply_on_post_install) &&
+   !::SPMManager.ancestors.include?(BrazeReactNativeSDKSPM::SPMManagerSignatures)
+  ::SPMManager.prepend(BrazeReactNativeSDKSPM::SPMManagerSignatures)
 end
